@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+import json
+import socket
+import threading
+import unittest
+from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from eyenine.alerts import AlertCoordinator
+from eyenine.database import Database
+from eyenine.exporter import export_history
+from eyenine.models import (
+    CheckResult,
+    Endpoint,
+    EndpointType,
+    Status,
+    StrategyConfig,
+    StrategyKind,
+    StrategyResult,
+)
+from eyenine.monitor import check_endpoint
+
+
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"healthy")
+
+    def log_message(self, format, *args):
+        return
+
+
+class CoreTestCase(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.db = Database(Path(self.temp.name) / "eyenine.sqlite3")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def make_endpoint(self, **overrides) -> Endpoint:
+        values = dict(
+            name="Test API",
+            endpoint_type=EndpointType.URL,
+            target="https://example.test/health",
+            strategies=[StrategyConfig(StrategyKind.HTTP)],
+        )
+        values.update(overrides)
+        return Endpoint(**values)
+
+    def test_endpoint_round_trip_and_cascade_delete(self):
+        endpoint = self.make_endpoint(interval_seconds=45, latency_warning_ms=800)
+        self.db.save_endpoint(endpoint)
+        loaded = self.db.get_endpoint(endpoint.id)
+        self.assertEqual(loaded.name, "Test API")
+        self.assertEqual(loaded.interval_seconds, 45)
+        self.assertEqual(loaded.strategies[0].kind, StrategyKind.HTTP)
+        result = CheckResult(endpoint.id, datetime.now(UTC).isoformat(), Status.UP, 12.3, "ok", [])
+        self.db.add_result(result, result.checked_at)
+        self.assertEqual(len(self.db.history(endpoint.id)), 1)
+        self.db.delete_endpoint(endpoint.id)
+        self.assertEqual(self.db.history(endpoint.id), [])
+
+    def test_http_content_check_and_sla(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), HealthHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            endpoint = self.make_endpoint(
+                target=f"http://127.0.0.1:{server.server_port}/health",
+                strategies=[StrategyConfig(StrategyKind.HTTP, settings={
+                    "expected_codes": [[200, 299]], "expected_text": "healthy", "verify_tls": True,
+                })],
+            )
+            self.db.save_endpoint(endpoint)
+            result = check_endpoint(endpoint)
+            self.assertEqual(result.status, Status.UP)
+            self.assertEqual(result.strategies[0].detail["status_code"], 200)
+            self.db.add_result(result, result.checked_at)
+            self.assertEqual(self.db.sla(endpoint.id, days=1), (100.0, 1))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_any_policy_allows_partial_success(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), HealthHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            endpoint = self.make_endpoint(
+                target=f"http://127.0.0.1:{server.server_port}/",
+                success_policy="any",
+                timeout_seconds=0.2,
+                strategies=[
+                    StrategyConfig(StrategyKind.HTTP, settings={"expected_codes": [[200, 299]]}),
+                    StrategyConfig(StrategyKind.TCP, settings={"port": 1}),
+                ],
+            )
+            result = check_endpoint(endpoint)
+            self.assertEqual(result.status, Status.UP)
+            self.assertEqual(sum(item.success for item in result.strategies), 1)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_export_json_and_csv(self):
+        endpoint = self.make_endpoint()
+        self.db.save_endpoint(endpoint)
+        result = CheckResult(
+            endpoint.id, datetime.now(UTC).isoformat(), Status.DOWN, 5.0, "connection refused",
+            [StrategyResult(StrategyKind.TCP, False, 5.0, "connection refused")],
+        )
+        self.db.add_result(result, result.checked_at)
+        json_path = Path(self.temp.name) / "history.json"
+        csv_path = Path(self.temp.name) / "history.csv"
+        self.assertEqual(export_history(self.db, json_path), 1)
+        self.assertEqual(export_history(self.db, csv_path), 1)
+        self.assertEqual(json.loads(json_path.read_text())["checks"][0]["status"], "down")
+        self.assertIn("connection refused", csv_path.read_text())
+
+    def test_cleanup_and_transition_alerts(self):
+        endpoint = self.make_endpoint(notify_after_failures=2, recovery_notifications=True)
+        self.db.save_endpoint(endpoint)
+        old = (datetime.now(UTC) - timedelta(days=100)).isoformat()
+        self.db.add_result(CheckResult(endpoint.id, old, Status.UP, 1, "old", []), old)
+        self.assertEqual(self.db.cleanup_history(90), 1)
+        notifications = []
+
+        class FakeEmail:
+            def __init__(self):
+                self.sent = []
+
+            def send_alert(self, endpoint, result):
+                self.sent.append(result.status)
+
+        email = FakeEmail()
+        coordinator = AlertCoordinator(self.db, lambda ep, result, recovery: notifications.append((result.status, recovery)), email)
+        down = CheckResult(endpoint.id, datetime.now(UTC).isoformat(), Status.DOWN, 0, "down", [])
+        coordinator.handle(endpoint, down)
+        self.assertEqual(notifications, [])
+        coordinator.handle(endpoint, down)
+        self.assertEqual(notifications, [(Status.DOWN, False)])
+        coordinator.handle(endpoint, down)
+        self.assertEqual(len(notifications), 1)
+        up = CheckResult(endpoint.id, datetime.now(UTC).isoformat(), Status.UP, 1, "up", [])
+        coordinator.handle(endpoint, up)
+        self.assertEqual(notifications[-1], (Status.UP, True))
+
+
+if __name__ == "__main__":
+    unittest.main()

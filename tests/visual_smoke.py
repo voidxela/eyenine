@@ -1,0 +1,217 @@
+"""Render EyeNine's major screens for visual QA.
+
+Run headlessly with:
+    QT_QPA_PLATFORM=offscreen PYTHONPATH=src python tests/visual_smoke.py
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea, QWidget
+
+from eyenine.alerts import SecretStore
+from eyenine.app import install_interactive_cursors
+from eyenine.brand import load_brand_fonts
+from eyenine.database import Database
+from eyenine.main_window import MainWindow
+from eyenine.models import CheckResult, Endpoint, EndpointType, Status, StrategyConfig, StrategyKind
+from eyenine.styles import apply_theme, capture_system_theme
+from eyenine.widgets import ElidedLabel
+from eyenine.wizard import EndpointWizard
+
+
+OUTPUT = Path(os.environ.get("EYENINE_VISUAL_OUTPUT", Path(__file__).resolve().parent.parent / "visual-qa"))
+
+
+def seed(database: Database) -> list[Endpoint]:
+    endpoints = [
+        Endpoint(
+            "Production customer-facing API with a deliberately long endpoint name",
+            EndpointType.URL,
+            "https://api.production.example.com/v2/health/readiness?include=database,cache,queue",
+            [
+                StrategyConfig(StrategyKind.HTTP, settings={"expected_codes": [[200, 299]], "expected_text": "healthy"}),
+                StrategyConfig(StrategyKind.DNS),
+                StrategyConfig(StrategyKind.TCP, settings={"port": 443}),
+            ],
+            enabled=False,
+            interval_seconds=60,
+            success_policy="all",
+            latency_warning_ms=900,
+        ),
+        Endpoint(
+            "Living room media server",
+            EndpointType.HOST,
+            "192.168.100.248",
+            [StrategyConfig(StrategyKind.ICMP), StrategyConfig(StrategyKind.TCP, settings={"port": 32400})],
+            enabled=False,
+            interval_seconds=30,
+            success_policy="any",
+        ),
+        Endpoint(
+            "Backup NAS",
+            EndpointType.HOST,
+            "nas-backup.internal.example.net",
+            [StrategyConfig(StrategyKind.DNS), StrategyConfig(StrategyKind.ICMP)],
+            enabled=False,
+            interval_seconds=300,
+        ),
+        Endpoint(
+            "Public website",
+            EndpointType.URL,
+            "https://www.example.com/",
+            [StrategyConfig(StrategyKind.HTTP)],
+            enabled=False,
+            interval_seconds=120,
+        ),
+        Endpoint(
+            "Office router",
+            EndpointType.HOST,
+            "10.50.0.1",
+            [StrategyConfig(StrategyKind.ICMP)],
+            enabled=False,
+            interval_seconds=30,
+        ),
+    ]
+    now = datetime.now(UTC)
+    patterns = [Status.UP, Status.UP, Status.UP, Status.DEGRADED, Status.UP, Status.DOWN, Status.UP]
+    for endpoint_index, endpoint in enumerate(endpoints):
+        database.save_endpoint(endpoint)
+        for index in range(60):
+            checked = (now - timedelta(minutes=(59 - index) * 5)).isoformat(timespec="milliseconds")
+            status = patterns[(index + endpoint_index) % len(patterns)]
+            response = 42 + endpoint_index * 31 + (index % 9) * 17
+            message = (
+                "2/3 checks passed; expected response content was not found in the first megabyte of the returned document"
+                if status == Status.DOWN
+                else "All configured strategies completed successfully"
+            )
+            database.add_result(CheckResult(endpoint.id, checked, status, response, message, []), checked)
+    return endpoints
+
+
+def capture(app: QApplication, widget: QWidget, name: str, size: tuple[int, int]) -> list[str]:
+    widget.resize(*size)
+    widget.show()
+    for _ in range(4):
+        app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    pixmap = widget.grab()
+    path = OUTPUT / f"{name}-{size[0]}x{size[1]}.png"
+    pixmap.save(str(path))
+    issues = find_clipped_text(widget)
+    print(f"{path.name}: {pixmap.width()}x{pixmap.height()}, {len(issues)} possible clipping issue(s)")
+    for issue in issues:
+        print(f"  - {issue}")
+    return issues
+
+
+def find_clipped_text(root: QWidget) -> list[str]:
+    issues: list[str] = []
+    for widget in root.findChildren(QWidget):
+        if not isinstance(widget, (QLabel, QPushButton)):
+            continue
+        if isinstance(widget, ElidedLabel):
+            continue
+        if not widget.isVisible() or widget.width() <= 0 or widget.height() <= 0:
+            continue
+        text = widget.text().replace("&", "").replace("\n", " ").strip()
+        if not text or isinstance(widget, QLabel) and widget.wordWrap():
+            continue
+        available = widget.contentsRect().width()
+        if isinstance(widget, QPushButton):
+            available -= 22
+        required = widget.fontMetrics().horizontalAdvance(text)
+        if required > available + 2:
+            issues.append(
+                f"{widget.__class__.__name__} {text[:80]!r}: needs {required}px, has {available}px"
+            )
+    return issues
+
+
+def scroll_visible_page_to_bottom(app: QApplication, root: QWidget) -> None:
+    for scroll in root.findChildren(QScrollArea):
+        if scroll.isVisible():
+            app.processEvents()
+            scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+            app.processEvents()
+
+
+def capture_wizard(app: QApplication, dark: bool = False) -> list[str]:
+    issues: list[str] = []
+    wizard = EndpointWizard()
+    wizard.basics.name.setText("Production customer-facing API with a deliberately long endpoint name")
+    wizard.basics.target.setText("https://api.production.example.com/v2/health/readiness")
+    wizard.resize(720, 600)
+    wizard.show()
+    for page_index, page_name in enumerate(("basics", "strategies", "schedule", "alerts", "review")):
+        while wizard.currentId() < page_index:
+            wizard.next()
+            app.processEvents()
+        issues.extend(capture(app, wizard, f"wizard-{page_name}{'-dark' if dark else ''}", (720, 600)))
+    wizard.close()
+    return issues
+
+
+def main() -> int:
+    OUTPUT.mkdir(exist_ok=True)
+    app = QApplication([])
+    app.setApplicationName("EyeNine Visual QA")
+    capture_system_theme(app)
+    load_brand_fonts(app)
+    install_interactive_cursors(app)
+    all_issues: list[str] = []
+    with TemporaryDirectory() as directory:
+        database = Database(Path(directory) / "visual.sqlite3")
+        endpoints = seed(database)
+        colors = apply_theme(app, "light")
+        app.setProperty("eyenineColors", colors)
+        window = MainWindow(database, SecretStore(Path(directory) / "secrets.json"))
+        window.setProperty("eyenineColors", colors)
+        if window.dashboard.add_button.cursor().shape() != Qt.PointingHandCursor:
+            raise AssertionError("Push buttons must use the pointing-hand cursor")
+
+        window.show_dashboard()
+        all_issues.extend(capture(app, window, "dashboard-light", (980, 700)))
+        all_issues.extend(capture(app, window, "dashboard-light", (1180, 820)))
+
+        window.show_endpoint(endpoints[0].id)
+        all_issues.extend(capture(app, window, "endpoint-light", (980, 700)))
+        all_issues.extend(capture(app, window, "endpoint-light", (1180, 820)))
+        scroll_visible_page_to_bottom(app, window)
+        all_issues.extend(capture(app, window, "endpoint-light-bottom", (980, 700)))
+
+        window.show_settings()
+        all_issues.extend(capture(app, window, "settings-light", (980, 700)))
+        scroll_visible_page_to_bottom(app, window)
+        all_issues.extend(capture(app, window, "settings-light-bottom", (980, 700)))
+
+        all_issues.extend(capture_wizard(app))
+
+        window.show_settings()
+        window.settings.theme.setCurrentIndex(window.settings.theme.findData("dark"))
+        app.processEvents()
+        if not app.property("eyenineColors").get("is_dark"):
+            raise AssertionError("Selecting Dark must apply the dark theme immediately")
+        window.show_dashboard()
+        all_issues.extend(capture(app, window, "dashboard-dark", (1180, 820)))
+        window.show_endpoint(endpoints[0].id)
+        all_issues.extend(capture(app, window, "endpoint-dark", (1180, 820)))
+        scroll_visible_page_to_bottom(app, window)
+        all_issues.extend(capture(app, window, "endpoint-dark-bottom", (1180, 820)))
+        all_issues.extend(capture_wizard(app, dark=True))
+
+        window.quit_application()
+    print(f"TOTAL POSSIBLE CLIPPING ISSUES: {len(all_issues)}")
+    return 1 if all_issues else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

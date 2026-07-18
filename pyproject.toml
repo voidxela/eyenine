@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "eyenine"
+version = "0.2.1"
+description = "A lightweight, local-first endpoint uptime and SLA monitor."
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+authors = [{name = "EyeNine contributors"}]
+dependencies = [
+  "PySide6>=6.8,<7",
+  "keyring>=25,<26",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8,<9",
+  "pytest-cov>=6,<7",
+  "pyinstaller>=6.11,<7",
+]
+
+[project.gui-scripts]
+eyenine = "eyenine.app:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/eyenine"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

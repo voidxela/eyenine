@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=EyeNine
+Comment=Endpoint uptime and SLA monitor
+Exec=EyeNine
+Icon=eyenine
+Categories=Network;Utility;Monitor;
+Terminal=false
+StartupNotify=true
+
