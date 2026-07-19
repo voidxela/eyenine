@@ -7,7 +7,6 @@ Run headlessly with:
 from __future__ import annotations
 
 import os
-import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,17 +16,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
-from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton, QScrollArea, QWizard, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton, QScrollArea, QSystemTrayIcon, QWizard, QWidget
 
 from eyenine.alerts import SecretStore
 from eyenine.app import install_interactive_cursors
 from eyenine.brand import load_brand_fonts
 from eyenine.database import Database
-from eyenine.main_window import (
-    MainWindow,
-    _activate_cosmic_tray_watcher,
-    system_tray_available,
-)
+from eyenine.main_window import MainWindow
 from eyenine.models import CheckResult, Endpoint, EndpointType, Status, StrategyConfig, StrategyKind
 from eyenine.pages import ExportRangeDialog
 from eyenine.styles import _cosmic_system_dark, apply_theme, capture_system_theme
@@ -217,26 +212,9 @@ def main() -> int:
         window.setProperty("eyenineColors", colors)
         if window.dashboard.add_button.cursor().shape() != Qt.PointingHandCursor:
             raise AssertionError("Push buttons must use the pointing-hand cursor")
-        if not window._tray_available and window.tray.isVisible():
+        if not QSystemTrayIcon.isSystemTrayAvailable() and window.tray.isVisible():
             raise AssertionError("EyeNine must not register a tray icon without a tray host")
-        if sys.platform == "linux":
-            with patch("eyenine.main_window._dbus_call") as dbus_call:
-                _activate_cosmic_tray_watcher()
-                dbus_call.assert_called_once_with(
-                    "com.system76.CosmicStatusNotifierWatcher",
-                    "/CosmicStatusNotifierWatcher",
-                    "com.system76.CosmicStatusNotifierWatcher",
-                    "RegisterApplet",
-                    timeout_ms=1500,
-                )
-            with (
-                patch("eyenine.main_window._cosmic_desktop", return_value=True),
-                patch("eyenine.main_window._activate_cosmic_tray_watcher") as activate_watcher,
-                patch("eyenine.main_window._dbus_name_has_owner", return_value=True),
-            ):
-                if not system_tray_available():
-                    raise AssertionError("COSMIC's activated status notifier watcher must enable the tray")
-                activate_watcher.assert_called_once()
+
 
         window.show_dashboard()
         all_issues.extend(capture(app, window, "dashboard-light", (980, 700)))
