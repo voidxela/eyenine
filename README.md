@@ -51,7 +51,7 @@ Each endpoint has one or more strategies:
 | Ping | A device answers an ICMP echo request | Timeout |
 | DNS | A hostname resolves | Optional expected address |
 
-The endpoint's success policy combines those results. A latency threshold can then turn an otherwise successful check into `DEGRADED`. By default, degraded checks count as uptime in SLA calculations; this is configurable per endpoint.
+The endpoint's success policy combines those results. A latency threshold can then turn an otherwise successful check into `DEGRADED`. New endpoints use a 1,000 ms threshold by default, and degraded checks count as uptime in SLA calculations; both behaviors are configurable per endpoint.
 
 Checks run concurrently in a bounded worker pool. Network work never runs on the Qt UI thread. Results return through a queued Qt signal and are committed to SQLite on the application thread.
 
@@ -72,7 +72,7 @@ The API key is stored in the operating system credential vault through `keyring`
 
 ## Data and exports
 
-The `history` table is indexed by endpoint and check time. Deleting an endpoint cascades to its history and incident state after a confirmation dialog. Cleanup defaults to 90 days and runs at most once per calendar day; it can be disabled or changed in Settings.
+The `history` table is indexed by endpoint and check time. Deleting an endpoint cascades to its history and incident state after a confirmation dialog. Cleanup defaults to 90 days and runs at most once per calendar day; it can be disabled, changed, or set to unlimited in Settings. Exports prompt for a preset or custom time range before writing CSV or JSON.
 
 CSV exports flatten strategy detail into a JSON column. JSON exports use this envelope:
 
