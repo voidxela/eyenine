@@ -4,7 +4,7 @@ import sys
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
-root = Path(SPECPATH).parent.parent
+root = Path(SPECPATH).parent
 exe_icon = str(root / "packaging" / "icons" / "eyenine.ico") if sys.platform == "win32" else None
 
 a = Analysis(
