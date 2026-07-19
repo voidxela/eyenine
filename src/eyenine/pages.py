@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 from .alerts import SecretStore, validate_smtp_connection
 from .database import Database
 from .exporter import export_history
+from .matrix import MatrixHeader, MatrixRow, ViewSwitcher
 from .models import Endpoint, HistoryRecord, Status
 from .widgets import (
     ClickableCard,
@@ -173,6 +174,8 @@ class DashboardPage(QWidget):
     def __init__(self, database: Database, parent=None):
         super().__init__(parent)
         self.database = database
+        saved_view = self.database.get_setting("dashboard_view", "standard")
+        self._view_mode = "matrix" if saved_view == "matrix" else "standard"
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         scroll, _, self.content_layout = page_shell()
@@ -209,9 +212,14 @@ class DashboardPage(QWidget):
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search endpoints…")
         self.search.setMaximumWidth(280)
-        self.search.textChanged.connect(self.refresh)
+        saved_search = self.database.get_setting("dashboard_search", "")
+        self.search.setText(saved_search if isinstance(saved_search, str) else "")
+        self.search.textChanged.connect(self._search_changed)
+        self.view_switcher = ViewSwitcher(self._view_mode)
+        self.view_switcher.mode_changed.connect(self._set_view)
         tools.addWidget(section)
         tools.addStretch()
+        tools.addWidget(self.view_switcher)
         tools.addWidget(self.search)
         self.content_layout.addLayout(tools)
 
@@ -227,7 +235,7 @@ class DashboardPage(QWidget):
         endpoints = self.database.list_endpoints()
         latest = self.database.latest_statuses()
         search = self.search.text().strip().casefold()
-        visible = [item for item in endpoints if not search or search in item.name.casefold() or search in item.target.casefold()]
+        visible = [item for item in endpoints if self._matches_search(item, search)]
         self._update_summary(endpoints, latest)
         if not visible:
             empty = QFrame()
@@ -244,8 +252,27 @@ class DashboardPage(QWidget):
             empty_layout.addWidget(note)
             self.cards_layout.addWidget(empty)
             return
+        if self._view_mode == "matrix":
+            self.cards_layout.setSpacing(0)
+            header = MatrixHeader()
+            self.cards_layout.addWidget(header)
+            histories = self.database.history_by_endpoint(
+                [endpoint.id for endpoint in visible], limit_per_endpoint=50
+            )
+            for endpoint in visible:
+                row = MatrixRow(endpoint, histories.get(endpoint.id, []))
+                row.endpoint_selected.connect(self.endpoint_selected)
+                row.visible_count_changed.connect(header.set_visible_count)
+                self.cards_layout.addWidget(row)
+            first_row = self.cards_layout.itemAt(1).widget()
+            if isinstance(first_row, MatrixRow):
+                header.set_visible_count(first_row.timeline.visible_count)
+            return
+        self.cards_layout.setSpacing(12)
         for endpoint in visible:
-            self.cards_layout.addWidget(self._endpoint_card(endpoint, latest.get(endpoint.id)))
+            self.cards_layout.addWidget(
+                self._endpoint_card(endpoint, latest.get(endpoint.id))
+            )
 
     def refresh_endpoint(self, endpoint_id: str) -> None:
         """Refresh one live card so a completed check does not rebuild the page."""
@@ -256,10 +283,42 @@ class DashboardPage(QWidget):
         latest = self.database.latest_statuses()
         self._update_summary(endpoints, latest)
         for index in range(self.cards_layout.count()):
-            card = self.cards_layout.itemAt(index).widget()
-            if card and card.property("endpointId") == endpoint_id:
-                self._update_endpoint_card(card, endpoint, latest.get(endpoint_id))
+            item = self.cards_layout.itemAt(index).widget()
+            if item and item.property("endpointId") == endpoint_id:
+                if isinstance(item, MatrixRow):
+                    item.update_data(
+                        endpoint, self.database.history(endpoint.id, limit=50)
+                    )
+                else:
+                    self._update_endpoint_card(
+                        item, endpoint, latest.get(endpoint_id)
+                    )
                 return
+
+    def _search_changed(self, text: str) -> None:
+        self.database.set_setting("dashboard_search", text)
+        self.refresh()
+
+    def _set_view(self, mode: str) -> None:
+        normalized = "matrix" if mode == "matrix" else "standard"
+        if normalized == self._view_mode:
+            return
+        self._view_mode = normalized
+        self.view_switcher.set_mode(normalized)
+        self.database.set_setting("dashboard_view", normalized)
+        self.refresh()
+
+    @staticmethod
+    def _matches_search(endpoint: Endpoint, search: str) -> bool:
+        if not search:
+            return True
+        values = (
+            endpoint.name,
+            endpoint.target,
+            endpoint.endpoint_type.value,
+            endpoint.endpoint_type.name,
+        )
+        return any(search in value.casefold() for value in values)
 
     def _update_summary(
         self, endpoints: list[Endpoint], latest: dict[str, HistoryRecord]

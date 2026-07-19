@@ -231,6 +231,40 @@ def _stylesheet(c: dict[str, Any]) -> str:
     }}
     QPushButton[nav="true"]:hover {{ background: {c['surface_alt']}; color: {c['text']}; }}
     QPushButton[nav="true"]:checked {{ background: {c['primary_soft']}; color: {c['primary']}; }}
+    QFrame[viewSwitcher="true"] {{
+        background: {c['surface_alt']}; border: 1px solid {c['border']}; border-radius: 7px;
+    }}
+    QPushButton[viewToggle="true"] {{
+        min-height: 0; padding: 0; border: none; border-radius: 5px;
+        background: transparent; color: {c['muted']}; font-size: 18px; font-weight: 500;
+    }}
+    QPushButton[viewToggle="true"]:hover {{ background: {c['surface']}; color: {c['text']}; }}
+    QPushButton[viewToggle="true"]:checked {{
+        background: {c['surface']}; color: {c['primary']}; border: 1px solid {c['border_strong']};
+    }}
+    QPushButton[viewToggle="true"]:focus {{ border: 2px solid {c['focus']}; }}
+    QFrame[matrixHeader="true"] {{
+        background: {c['surface_alt']}; border: none; border-bottom: 1px solid {c['border']};
+        border-top-left-radius: 7px; border-top-right-radius: 7px;
+    }}
+    QFrame[matrixRow="true"] {{
+        background: transparent; border: none; border-bottom: 1px solid {c['border']};
+    }}
+    QFrame[matrixRow="true"]:hover {{ background: {c['surface_alt']}; }}
+    QFrame[matrixIdentity="true"] {{ background: transparent; border: 1px solid transparent; border-radius: 6px; }}
+    QFrame[matrixIdentity="true"]:hover {{ background: {c['surface']}; border-color: {c['border']}; }}
+    QFrame[matrixIdentity="true"]:focus {{ border: 2px solid {c['focus']}; }}
+    QLabel[endpointTypeIcon="true"] {{
+        color: {c['primary']}; background: {c['primary_soft']}; border-radius: 7px;
+        font-size: 16px; font-weight: 700;
+    }}
+    QLabel[matrixName="true"] {{ font-size: 13px; font-weight: 650; }}
+    QLabel[matrixTarget="true"] {{ font-size: 11px; }}
+    QLabel[matrixCurrent="true"] {{ font-size: 11px; font-weight: 700; }}
+    QLabel[matrixState="up"] {{ color: {c['up']}; }}
+    QLabel[matrixState="down"] {{ color: {c['down']}; }}
+    QLabel[matrixState="degraded"] {{ color: {c['degraded']}; }}
+    QLabel[matrixState="paused"], QLabel[matrixState="unknown"] {{ color: {c['muted']}; }}
     QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
         min-height: 32px; padding: 3px 9px; color: {c['text']}; background: {c['surface']};
         border: 1px solid {c['border_strong']}; border-radius: 6px;
