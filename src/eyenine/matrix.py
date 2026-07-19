@@ -212,9 +212,20 @@ class SlideViewContainer(QWidget):
     def sync_height(self) -> None:
         if not self.active_widget or self.is_animating:
             return
-        height = max(1, self.active_widget.sizeHint().height())
+        height = self._widget_height(self.active_widget)
         self.setFixedHeight(height)
         self.active_widget.setGeometry(0, 0, self.width(), height)
+
+    @staticmethod
+    def _widget_height(widget: QWidget) -> int:
+        """Measure fresh layout contents even after a hidden-page rebuild."""
+        layout = widget.layout()
+        candidates = [widget.sizeHint().height(), widget.minimumSizeHint().height()]
+        if layout:
+            layout.invalidate()
+            layout.activate()
+            candidates.append(layout.sizeHint().height())
+        return max(1, *candidates)
 
     def slide_to(
         self,
@@ -236,8 +247,8 @@ class SlideViewContainer(QWidget):
         incoming = widget
         incoming.setParent(self)
         incoming.show()
-        outgoing_height = max(1, outgoing.sizeHint().height())
-        incoming_height = max(1, incoming.sizeHint().height())
+        outgoing_height = self._widget_height(outgoing)
+        incoming_height = self._widget_height(incoming)
         self.setFixedHeight(max(outgoing_height, incoming_height))
         outgoing.setGeometry(0, 0, width, outgoing_height)
         incoming.setGeometry(width, 0, width, incoming_height)

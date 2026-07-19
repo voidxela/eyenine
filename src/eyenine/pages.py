@@ -11,6 +11,7 @@ from PySide6.QtCore import (
     QStandardPaths,
     Qt,
     QThread,
+    QTimer,
     Signal,
 )
 from PySide6.QtGui import QColor
@@ -261,6 +262,10 @@ class DashboardPage(QWidget):
             self.cards_layout, self._view_mode
         )
         self.results_container.sync_height()
+        # QStackedWidget can expose this page and rebuild it in the same event
+        # turn. Re-measure once Qt has completed that layout pass so the clipped
+        # result viewport cannot retain its hidden-page height.
+        QTimer.singleShot(0, self.results_container.sync_height)
 
     def _populate_results(
         self, layout: QVBoxLayout, mode: str

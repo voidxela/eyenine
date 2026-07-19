@@ -193,6 +193,21 @@ def advance_events(milliseconds: int) -> None:
     loop.exec()
 
 
+def assert_dashboard_results_visible(window: MainWindow) -> None:
+    container = window.dashboard.results_container
+    active = container.active_widget
+    layout = active.layout() if active else None
+    if not active or not layout or not layout.count():
+        raise AssertionError("Dashboard navigation must retain populated results")
+    layout.activate()
+    required_height = max(1, layout.sizeHint().height())
+    if container.height() < required_height or active.height() < required_height:
+        raise AssertionError(
+            "Dashboard navigation must restore the complete results geometry "
+            f"({container.height()=}, {active.height()=}, {required_height=})"
+        )
+
+
 def capture_wizard(app: QApplication, dark: bool = False) -> list[str]:
     issues: list[str] = []
     wizard = EndpointWizard()
@@ -539,6 +554,8 @@ def main() -> int:
         email_wizard.close()
 
         window.show_dashboard()
+        app.processEvents()
+        assert_dashboard_results_visible(window)
         cards_before = {
             window.dashboard.cards_layout.itemAt(index).widget().property("endpointId"):
             window.dashboard.cards_layout.itemAt(index).widget()
@@ -655,6 +672,14 @@ def main() -> int:
         advance_events(160)
         all_issues.extend(capture(app, window, "matrix-dark", (980, 700)))
         all_issues.extend(capture(app, window, "matrix-dark", (1180, 820)))
+        window.show_settings()
+        app.processEvents()
+        window.show_dashboard()
+        app.processEvents()
+        assert_dashboard_results_visible(window)
+        all_issues.extend(
+            capture(app, window, "matrix-settings-return-dark", (1180, 820))
+        )
         window.dashboard.view_switcher.standard_button.click()
         advance_events(300)
         window.show_endpoint(endpoints[0].id)
