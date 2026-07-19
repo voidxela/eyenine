@@ -85,6 +85,7 @@ class CoreTestCase(unittest.TestCase):
             result = check_endpoint(endpoint)
             self.assertEqual(result.status, Status.UP)
             self.assertEqual(result.strategies[0].detail["status_code"], 200)
+            self.assertIn("HTTP: HTTP 200", result.message)
             self.db.add_result(result, result.checked_at)
             self.assertEqual(self.db.sla(endpoint.id, days=1), (100.0, 1))
         finally:

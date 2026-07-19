@@ -214,10 +214,10 @@ def check_endpoint(endpoint: Endpoint) -> CheckResult:
         status = Status.UP if success else Status.DOWN
         if success and endpoint.latency_warning_ms and response_ms >= endpoint.latency_warning_ms:
             status = Status.DEGRADED
-        failures = [result.message for result in results if not result.success]
-        message = f"{successes}/{len(results)} checks passed"
-        if not success and failures:
-            message += "; " + "; ".join(failures)
+        outcomes = "; ".join(
+            f"{result.kind.value.upper()}: {result.message}" for result in results
+        )
+        message = f"{successes}/{len(results)} checks passed — {outcomes}"
         if status == Status.DEGRADED:
             message += f"; latency exceeds {endpoint.latency_warning_ms:.0f} ms"
     return CheckResult(endpoint.id, utc_now(), status, response_ms, message, results)
