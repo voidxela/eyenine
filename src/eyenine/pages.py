@@ -205,19 +205,7 @@ class DashboardPage(QWidget):
         latest = self.database.latest_statuses()
         search = self.search.text().strip().casefold()
         visible = [item for item in endpoints if not search or search in item.name.casefold() or search in item.target.casefold()]
-        statuses = [latest[item.id].status if item.id in latest else Status.UNKNOWN for item in endpoints]
-        operational = sum(status in (Status.UP, Status.DEGRADED) for status in statuses)
-        incidents = sum(status == Status.DOWN for status in statuses)
-        sla_values = [self.database.sla(item.id, days=1)[0] for item in endpoints]
-        sla_values = [value for value in sla_values if value is not None]
-        self.total_stat.value_label.setText(str(len(endpoints)))
-        self.total_stat.note_label.setText(f"{sum(item.enabled for item in endpoints)} actively monitored")
-        self.up_stat.value_label.setText(str(operational))
-        self.up_stat.note_label.setText("Up or within latency threshold")
-        self.incident_stat.value_label.setText(str(incidents))
-        self.incident_stat.note_label.setText("Open endpoint incidents")
-        self.sla_stat.value_label.setText(f"{sum(sla_values)/len(sla_values):.3f}%" if sla_values else "—")
-        self.sla_stat.note_label.setText("Across endpoints with data")
+        self._update_summary(endpoints, latest)
         if not visible:
             empty = QFrame()
             empty.setProperty("card", True)
@@ -236,8 +224,42 @@ class DashboardPage(QWidget):
         for endpoint in visible:
             self.cards_layout.addWidget(self._endpoint_card(endpoint, latest.get(endpoint.id)))
 
+    def refresh_endpoint(self, endpoint_id: str) -> None:
+        """Refresh one live card so a completed check does not rebuild the page."""
+        endpoint = self.database.get_endpoint(endpoint_id)
+        if not endpoint:
+            return
+        endpoints = self.database.list_endpoints()
+        latest = self.database.latest_statuses()
+        self._update_summary(endpoints, latest)
+        for index in range(self.cards_layout.count()):
+            old_card = self.cards_layout.itemAt(index).widget()
+            if old_card and old_card.property("endpointId") == endpoint_id:
+                new_card = self._endpoint_card(endpoint, latest.get(endpoint_id))
+                self.cards_layout.replaceWidget(old_card, new_card)
+                old_card.deleteLater()
+                return
+
+    def _update_summary(
+        self, endpoints: list[Endpoint], latest: dict[str, HistoryRecord]
+    ) -> None:
+        statuses = [latest[item.id].status if item.id in latest else Status.UNKNOWN for item in endpoints]
+        operational = sum(status in (Status.UP, Status.DEGRADED) for status in statuses)
+        incidents = sum(status == Status.DOWN for status in statuses)
+        sla_values = [self.database.sla(item.id, days=1)[0] for item in endpoints]
+        sla_values = [value for value in sla_values if value is not None]
+        self.total_stat.value_label.setText(str(len(endpoints)))
+        self.total_stat.note_label.setText(f"{sum(item.enabled for item in endpoints)} actively monitored")
+        self.up_stat.value_label.setText(str(operational))
+        self.up_stat.note_label.setText("Up or within latency threshold")
+        self.incident_stat.value_label.setText(str(incidents))
+        self.incident_stat.note_label.setText("Open endpoint incidents")
+        self.sla_stat.value_label.setText(f"{sum(sla_values)/len(sla_values):.3f}%" if sla_values else "—")
+        self.sla_stat.note_label.setText("Across endpoints with data")
+
     def _endpoint_card(self, endpoint: Endpoint, latest: HistoryRecord | None) -> ClickableCard:
         card = ClickableCard()
+        card.setProperty("endpointId", endpoint.id)
         card.setMinimumHeight(134)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(18, 16, 18, 14)

@@ -190,9 +190,21 @@ class MainWindow(QMainWindow):
         self.scheduler.persist_result(result)
         self.alerts.handle(endpoint, result)
         self.global_status.setText(f"Last check · {endpoint.name} · {result.status.value}")
-        self.dashboard.refresh()
+        if self.stack.currentWidget() is self.dashboard:
+            self._refresh_without_flicker(
+                self.dashboard, lambda: self.dashboard.refresh_endpoint(result.endpoint_id)
+            )
         if self.detail.endpoint_id == result.endpoint_id and self.stack.currentWidget() is self.detail:
-            self.detail.refresh()
+            self._refresh_without_flicker(self.detail, self.detail.refresh)
+
+    @staticmethod
+    def _refresh_without_flicker(widget: QWidget, refresh) -> None:
+        widget.setUpdatesEnabled(False)
+        try:
+            refresh()
+        finally:
+            widget.setUpdatesEnabled(True)
+            widget.update()
 
     def show_dashboard(self) -> None:
         self.stack.setCurrentWidget(self.dashboard)
