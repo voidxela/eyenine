@@ -693,8 +693,9 @@ class SMTPConfigDialog(QDialog):
         if success:
             if self._worker:
                 self._worker.wait()
-            self.auth_succeeded = True
+            self.test_succeeded = True
             self.verification_detail = detail
+            self.resolved_password = self.password.text() or self._saved_password
             super().accept()
             return
         self.test_status.setStyleSheet(f"color: {colors(self)['down']};")
