@@ -75,7 +75,7 @@ class CoreTestCase(unittest.TestCase):
             endpoint = self.make_endpoint(
                 target=f"http://127.0.0.1:{server.server_port}/health",
                 strategies=[StrategyConfig(StrategyKind.HTTP, settings={
-                    "expected_codes": [[200, 299]], "expected_text": "healthy", "verify_tls": True,
+                    "expected_codes": [[200, 299]], "expected_text": "healthy", "verify_tls": False,
                 })],
             )
             self.db.save_endpoint(endpoint)
@@ -98,13 +98,46 @@ class CoreTestCase(unittest.TestCase):
                 success_policy="any",
                 timeout_seconds=0.2,
                 strategies=[
-                    StrategyConfig(StrategyKind.HTTP, settings={"expected_codes": [[200, 299]]}),
+                    StrategyConfig(StrategyKind.HTTP, settings={
+                        "expected_codes": [[200, 299]], "verify_tls": False,
+                    }),
                     StrategyConfig(StrategyKind.TCP, settings={"port": 1}),
                 ],
             )
             result = check_endpoint(endpoint)
             self.assertEqual(result.status, Status.UP)
             self.assertEqual(sum(item.success for item in result.strategies), 1)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_http_tls_requirement_rejects_unencrypted_endpoint(self):
+        endpoint = self.make_endpoint(
+            target="http://http.rip",
+            strategies=[StrategyConfig(StrategyKind.HTTP, settings={"verify_tls": True})],
+        )
+        result = check_endpoint(endpoint)
+        self.assertEqual(result.status, Status.DOWN)
+        self.assertIn("TLS certificate required", result.message)
+        self.assertEqual(result.strategies[0].detail["tls_error"], "missing_tls")
+
+    def test_failed_check_message_includes_specific_strategy_reason(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), HealthHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            endpoint = self.make_endpoint(
+                target=f"http://127.0.0.1:{server.server_port}/health",
+                strategies=[StrategyConfig(StrategyKind.HTTP, settings={
+                    "expected_codes": [[200, 299]],
+                    "expected_text": "required marker",
+                    "verify_tls": False,
+                })],
+            )
+            result = check_endpoint(endpoint)
+            self.assertEqual(result.status, Status.DOWN)
+            self.assertIn("Required response text was not found", result.message)
+            self.assertIn("required marker", result.message)
         finally:
             server.shutdown()
             server.server_close()
