@@ -178,8 +178,9 @@ class MainWindow(QMainWindow):
         menu.addAction(quit_action)
         tray.setContextMenu(menu)
         tray.activated.connect(self._tray_activated)
-        if QSystemTrayIcon.isSystemTrayAvailable():
-            tray.show()
+        # Qt will register a visible icon automatically if a tray host appears
+        # after startup, which is important while desktop shells are restarting.
+        tray.show()
         return tray
 
     @Slot(object)
@@ -324,7 +325,7 @@ class MainWindow(QMainWindow):
             self.open_window()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if not self._quitting and self.tray.isVisible():
+        if not self._quitting and QSystemTrayIcon.isSystemTrayAvailable() and self.tray.isVisible():
             event.ignore()
             self.hide()
             if not self._hidden_notice_shown:
@@ -337,12 +338,15 @@ class MainWindow(QMainWindow):
                 )
             return
         if not self._quitting:
-            event.ignore()
-            self.showMinimized()
+            self.quit_application()
+            event.accept()
             return
         event.accept()
 
     def quit_application(self) -> None:
+        if self._quitting:
+            QApplication.quit()
+            return
         self._quitting = True
         self.poll_timer.stop()
         self.scheduler.shutdown()
