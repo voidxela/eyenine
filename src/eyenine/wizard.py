@@ -135,6 +135,8 @@ class BasicsPage(QWizardPage):
         self.target.setPlaceholderText("https://example.com/health")
         if endpoint:
             self.endpoint_type.setCurrentIndex(0 if endpoint.endpoint_type == EndpointType.URL else 1)
+            self.name.setCursorPosition(0)
+            self.target.setCursorPosition(0)
         self.endpoint_type.currentIndexChanged.connect(self._type_changed)
         form.addRow("Display name", self.name)
         form.addRow("Endpoint type", self.endpoint_type)
@@ -145,8 +147,11 @@ class BasicsPage(QWizardPage):
         hint.setProperty("muted", True)
         layout.addWidget(hint)
         layout.addStretch()
-        self.registerField("name*", self.name)
-        self.registerField("target*", self.target)
+        self.name.textChanged.connect(lambda: self.completeChanged.emit())
+        self.target.textChanged.connect(lambda: self.completeChanged.emit())
+
+    def isComplete(self) -> bool:
+        return bool(self.name.text().strip() and self.target.text().strip())
 
     def _type_changed(self) -> None:
         self.target.setPlaceholderText(
