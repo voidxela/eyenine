@@ -13,7 +13,8 @@ from tempfile import TemporaryDirectory
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea, QWidget
 
 from eyenine.alerts import SecretStore
@@ -22,7 +23,8 @@ from eyenine.brand import load_brand_fonts
 from eyenine.database import Database
 from eyenine.main_window import MainWindow
 from eyenine.models import CheckResult, Endpoint, EndpointType, Status, StrategyConfig, StrategyKind
-from eyenine.styles import apply_theme, capture_system_theme
+from eyenine.pages import ExportRangeDialog
+from eyenine.styles import _cosmic_system_dark, apply_theme, capture_system_theme
 from eyenine.widgets import ElidedLabel
 from eyenine.wizard import EndpointWizard
 
@@ -144,6 +146,14 @@ def scroll_visible_page_to_bottom(app: QApplication, root: QWidget) -> None:
             app.processEvents()
 
 
+def scroll_visible_page_to_top(app: QApplication, root: QWidget) -> None:
+    for scroll in root.findChildren(QScrollArea):
+        if scroll.isVisible():
+            app.processEvents()
+            scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().minimum())
+            app.processEvents()
+
+
 def capture_wizard(app: QApplication, dark: bool = False) -> list[str]:
     issues: list[str] = []
     wizard = EndpointWizard()
@@ -189,9 +199,69 @@ def main() -> int:
         all_issues.extend(capture(app, window, "endpoint-light-bottom", (980, 700)))
 
         window.show_settings()
+        if window.settings.theme.maximumWidth() > 520 or window.settings.email_from.maximumWidth() > 520:
+            raise AssertionError("Settings form controls must retain their maximum width")
+        original_theme = window.settings.theme.currentIndex()
+        original_retention = window.settings.retention.value()
+        wheel = QWheelEvent(
+            QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, 120),
+            Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False,
+        )
+        QApplication.sendEvent(window.settings.theme, wheel)
+        QApplication.sendEvent(window.settings.retention, wheel)
+        if window.settings.theme.currentIndex() != original_theme or window.settings.retention.value() != original_retention:
+            raise AssertionError("Settings controls must not consume page-scrolling wheel events")
         all_issues.extend(capture(app, window, "settings-light", (980, 700)))
+        window.settings.retention.setValue(0)
+        if (
+            window.settings.retention.text() != "Unlimited"
+            or window.settings.cleanup_now.isEnabled()
+            or window.settings.cleanup_enabled.isChecked()
+        ):
+            raise AssertionError("Unlimited retention must be selectable and disable manual cleanup")
+        all_issues.extend(capture(app, window, "settings-unlimited-light", (980, 700)))
+        window.settings.retention.setValue(90)
         scroll_visible_page_to_bottom(app, window)
         all_issues.extend(capture(app, window, "settings-light-bottom", (980, 700)))
+
+        export_range = ExportRangeDialog(window)
+        all_issues.extend(capture(app, export_range, "export-range-light", (520, 300)))
+        export_range.close()
+
+        window.show_dashboard()
+        cards_before = {
+            window.dashboard.cards_layout.itemAt(index).widget().property("endpointId"):
+            window.dashboard.cards_layout.itemAt(index).widget()
+            for index in range(window.dashboard.cards_layout.count())
+        }
+        window.dashboard.refresh_endpoint(endpoints[0].id)
+        cards_after = {
+            window.dashboard.cards_layout.itemAt(index).widget().property("endpointId"):
+            window.dashboard.cards_layout.itemAt(index).widget()
+            for index in range(window.dashboard.cards_layout.count())
+        }
+        if cards_before[endpoints[1].id] is not cards_after[endpoints[1].id]:
+            raise AssertionError("A check update must not rebuild unrelated dashboard cards")
+
+        cosmic_config = Path(directory) / "cosmic" / "com.system76.CosmicTheme.Mode" / "v1"
+        cosmic_config.mkdir(parents=True)
+        (cosmic_config / "is_dark").write_text("true", encoding="utf-8")
+        previous_desktop = os.environ.get("XDG_CURRENT_DESKTOP")
+        previous_config = os.environ.get("XDG_CONFIG_HOME")
+        os.environ["XDG_CURRENT_DESKTOP"] = "COSMIC"
+        os.environ["XDG_CONFIG_HOME"] = directory
+        try:
+            if _cosmic_system_dark() is not True:
+                raise AssertionError("COSMIC's configured dark mode must be detected")
+        finally:
+            if previous_desktop is None:
+                os.environ.pop("XDG_CURRENT_DESKTOP", None)
+            else:
+                os.environ["XDG_CURRENT_DESKTOP"] = previous_desktop
+            if previous_config is None:
+                os.environ.pop("XDG_CONFIG_HOME", None)
+            else:
+                os.environ["XDG_CONFIG_HOME"] = previous_config
 
         all_issues.extend(capture_wizard(app))
 
@@ -200,6 +270,13 @@ def main() -> int:
         app.processEvents()
         if not app.property("eyenineColors").get("is_dark"):
             raise AssertionError("Selecting Dark must apply the dark theme immediately")
+        scroll_visible_page_to_top(app, window)
+        all_issues.extend(capture(app, window, "settings-dark", (980, 700)))
+        scroll_visible_page_to_bottom(app, window)
+        all_issues.extend(capture(app, window, "settings-dark-bottom", (980, 700)))
+        export_range = ExportRangeDialog(window)
+        all_issues.extend(capture(app, export_range, "export-range-dark", (520, 300)))
+        export_range.close()
         window.show_dashboard()
         all_issues.extend(capture(app, window, "dashboard-dark", (1180, 820)))
         window.show_endpoint(endpoints[0].id)
