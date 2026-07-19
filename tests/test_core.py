@@ -1,19 +1,18 @@
 from __future__ import annotations
 
 import json
-import io
 import socket
+import smtplib
 import sys
 import threading
 import unittest
-import urllib.error
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from eyenine.alerts import AlertCoordinator, ResendAlerter, SecretStore, validate_resend_credentials
+from eyenine.alerts import AlertCoordinator, SecretStore, SMTPAlerter, validate_smtp_connection
 from eyenine.database import Database
 from eyenine.exporter import export_history
 from eyenine.models import (
@@ -209,75 +208,84 @@ class CoreTestCase(unittest.TestCase):
         coordinator.handle(endpoint, up)
         self.assertEqual(notifications[-1], (Status.UP, True))
 
-    def test_resend_account_requires_verified_authentication(self):
+    def test_smtp_configuration_requires_verified_connection(self):
         secrets = SecretStore(Path(self.temp.name) / "secrets.json")
         with patch.dict(sys.modules, {"keyring": None}):
-            secrets.set("resend_api_key", "re_test")
-            alerter = ResendAlerter(self.db, secrets)
-            self.db.set_setting("email", {"from": "a@example.com", "to": "b@example.com"})
+            secrets.set("smtp_password", "secret")
+            alerter = SMTPAlerter(self.db, secrets)
+            config = {
+                "host": "smtp.example.com",
+                "port": 587,
+                "security": "starttls",
+                "username": "alerts@example.com",
+                "from": "alerts@example.com",
+                "to": "oncall@example.com",
+            }
+            self.db.set_setting("smtp", config)
             self.assertFalse(alerter.configured())
-            self.db.set_setting(
-                "email",
-                {
-                    "from": "a@example.com",
-                    "to": "b@example.com",
-                    "auth_verified": True,
-                },
-            )
+            config["connection_verified"] = True
+            self.db.set_setting("smtp", config)
             self.assertTrue(alerter.configured())
-            secrets.delete("resend_api_key")
-            self.assertEqual(secrets.get("resend_api_key"), "")
+            secrets.delete("smtp_password")
+            self.assertEqual(secrets.get("smtp_password"), "")
             alerter.shutdown()
 
-    def test_resend_auth_test_accepts_full_and_sending_only_keys(self):
-        class Response:
-            def __init__(self, payload):
-                self.payload = payload
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_args):
-                return False
-
-            def read(self):
-                return json.dumps(self.payload).encode()
-
-        with patch("eyenine.alerts.urllib.request.urlopen", return_value=Response({
-            "data": [{"status": "verified"}, {"status": "pending"}],
-        })):
-            success, detail = validate_resend_credentials("re_full")
+    def test_smtp_connection_test_negotiates_starttls_and_authenticates(self):
+        config = {
+            "host": "smtp.example.com",
+            "port": 587,
+            "security": "starttls",
+            "username": "alerts@example.com",
+        }
+        client = MagicMock()
+        client.__enter__.return_value = client
+        with patch("eyenine.alerts.smtplib.SMTP", return_value=client) as smtp:
+            success, detail = validate_smtp_connection(config, "secret")
         self.assertTrue(success)
-        self.assertIn("1 verified domain", detail)
+        self.assertEqual(detail, "Authenticated · STARTTLS")
+        smtp.assert_called_once_with("smtp.example.com", 587, timeout=15)
+        self.assertEqual(client.ehlo.call_count, 2)
+        client.starttls.assert_called_once()
+        client.login.assert_called_once_with("alerts@example.com", "secret")
 
-        restricted = urllib.error.HTTPError(
-            "https://api.resend.com/domains",
-            401,
-            "restricted",
-            {},
-            io.BytesIO(json.dumps({
-                "name": "restricted_api_key",
-                "message": "This API key is restricted to only send emails.",
-            }).encode()),
-        )
-        with patch("eyenine.alerts.urllib.request.urlopen", side_effect=restricted):
-            success, detail = validate_resend_credentials("re_send")
-        self.assertTrue(success)
-        self.assertIn("sending-only", detail)
-
-        invalid = urllib.error.HTTPError(
-            "https://api.resend.com/domains",
-            403,
-            "invalid",
-            {},
-            io.BytesIO(json.dumps({
-                "name": "invalid_api_key", "message": "API key is invalid",
-            }).encode()),
-        )
-        with patch("eyenine.alerts.urllib.request.urlopen", side_effect=invalid):
-            success, detail = validate_resend_credentials("bad")
+        client.login.side_effect = smtplib.SMTPAuthenticationError(535, b"invalid")
+        with patch("eyenine.alerts.smtplib.SMTP", return_value=client):
+            success, detail = validate_smtp_connection(config, "bad")
         self.assertFalse(success)
-        self.assertEqual(detail, "API key is invalid")
+        self.assertIn("authentication failed", detail)
+
+    def test_smtp_alerter_delivers_message(self):
+        secrets = SecretStore(Path(self.temp.name) / "secrets.json")
+        config = {
+            "host": "smtp.example.com",
+            "port": 465,
+            "security": "ssl",
+            "username": "alerts@example.com",
+            "from": "EyeNine <alerts@example.com>",
+            "to": "one@example.com, two@example.com",
+            "connection_verified": True,
+        }
+        self.db.set_setting("smtp", config)
+        result = CheckResult(
+            "endpoint", datetime.now(UTC).isoformat(), Status.DOWN, 12, "Connection refused", []
+        )
+        endpoint = self.make_endpoint()
+        client = MagicMock()
+        client.__enter__.return_value = client
+        with (
+            patch.object(secrets, "get", return_value="secret"),
+            patch("eyenine.alerts.smtplib.SMTP_SSL", return_value=client),
+        ):
+            alerter = SMTPAlerter(self.db, secrets)
+            alerter._send(endpoint, result)
+            alerter.shutdown()
+        client.login.assert_called_once_with("alerts@example.com", "secret")
+        sent = client.send_message.call_args.args[0]
+        self.assertEqual(sent["Subject"], "[EyeNine] Test API is DOWN")
+        self.assertEqual(
+            client.send_message.call_args.kwargs["to_addrs"],
+            ["one@example.com", "two@example.com"],
+        )
 
 
 if __name__ == "__main__":

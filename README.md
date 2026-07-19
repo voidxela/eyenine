@@ -61,14 +61,14 @@ Desktop notifications are enabled for new endpoints. EyeNine alerts once when a 
 
 EyeNine uses Qt's native notification and system-tray integration. Notification display remains subject to the desktop's notification permissions and do-not-disturb settings. KDE Plasma, GNOME, COSMIC, Windows, and macOS use their corresponding native notification surface; clicking a notification opens EyeNine on the endpoint involved. EyeNine leaves status-notifier discovery and registration to Qt so each desktop can use its native tray path. If no usable tray host exists, closing the window exits instead of leaving monitoring hidden without an accessible icon.
 
-### Resend email
+### SMTP email
 
-1. Create a Resend account, verify a sending domain/address, and create an API key.
-2. Open **Settings → Email alerts · Resend**.
-3. Enter the sender, recipients, and API key, then save.
+1. Obtain the SMTP server, port, security mode, and optional login from your email provider.
+2. Open **Settings → Email alerts · SMTP**.
+3. Enter the connection details, sender, and recipients, then choose **Test and save**.
 4. Enable email for the desired endpoints in their edit wizard.
 
-The API key is stored in the operating system credential vault through `keyring` where available. A permission-restricted local fallback is used when the platform has no usable credential backend. Email is delivered asynchronously and never blocks monitoring or the UI.
+The SMTP password is stored in the operating system credential vault through `keyring` where available. A permission-restricted local fallback is used when the platform has no usable credential backend. EyeNine tests the connection and login without sending mail before it saves the configuration. Email is delivered asynchronously and never blocks monitoring or the UI.
 
 ## Data and exports
 
@@ -132,7 +132,7 @@ Build on the oldest macOS release you intend to support. Sign and notarize `EyeN
 
 ```text
 src/eyenine/
-  alerts.py        Incident state, secrets, and Resend delivery
+  alerts.py        Incident state, secrets, and SMTP delivery
   app.py           Application entry point and data location
   brand.py         Bundled artwork, typography, and platform icon helpers
   database.py      SQLite schema and persistence API
@@ -154,7 +154,7 @@ resources/          Runtime logo, icon, tray, and OFL font assets (inside the pa
 - Monitoring runs while the EyeNine process is active; it is not a system daemon.
 - HTTP response-content matching reads at most 1 MiB.
 - SLA is check-based: each scheduled check has equal weight. Gaps while the application is not running are not counted as downtime.
-- Resend is the first hosted email provider. Its implementation is isolated behind `ResendAlerter`, so another provider can be added without changing endpoint or incident behavior.
+- SMTP servers that require STARTTLS, implicit SSL/TLS, or an unencrypted local connection are supported. OAuth-only email providers are outside the current scope.
 
 ## License
 

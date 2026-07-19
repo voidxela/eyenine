@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .alerts import AlertCoordinator, ResendAlerter, SecretStore
+from .alerts import AlertCoordinator, SecretStore, SMTPAlerter
 from .brand import app_icon, logo_pixmap, tray_icon
 from .database import Database
 from .models import CheckResult, Endpoint, Status, StrategyConfig
@@ -96,7 +96,7 @@ class MainWindow(QMainWindow):
         self.tray = self._create_tray()
         self.notifier = NativeNotifier(self.tray, self)
         self.notifier.endpoint_clicked.connect(self.show_endpoint)
-        self.email_alerter = ResendAlerter(database, secrets)
+        self.email_alerter = SMTPAlerter(database, secrets)
         self.alerts = AlertCoordinator(database, self.notifier.notify, self.email_alerter)
 
         self.bridge = ResultBridge(self)

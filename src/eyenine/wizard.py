@@ -339,7 +339,7 @@ class AlertsPage(QWizardPage):
         QMessageBox.warning(
             self,
             "Email account not configured",
-            "Configure the Resend sender, recipients, and API key in Settings before email alerts can be delivered.",
+            "Configure and test an SMTP server in Settings before email alerts can be delivered.",
         )
 
 

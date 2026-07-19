@@ -35,7 +35,7 @@ from eyenine.brand import load_brand_fonts
 from eyenine.database import Database
 from eyenine.main_window import MainWindow
 from eyenine.models import CheckResult, Endpoint, EndpointType, Status, StrategyConfig, StrategyKind
-from eyenine.pages import ExportRangeDialog, ResendAccountDialog, export_default_path
+from eyenine.pages import ExportRangeDialog, SMTPConfigDialog, export_default_path
 from eyenine.styles import _cosmic_system_dark, apply_theme, capture_system_theme
 from eyenine.widgets import ElidedLabel
 from eyenine.wizard import EndpointWizard
@@ -247,8 +247,8 @@ def main() -> int:
             raise AssertionError("Settings form controls must retain their maximum width")
         if any(button.text() == "Save settings" for button in window.settings.findChildren(QPushButton)):
             raise AssertionError("Settings must autosave without a main Save settings button")
-        if window.settings.account_action.text() != "Add account":
-            raise AssertionError("An unauthenticated Resend account must show Add account")
+        if window.settings.account_action.text() != "Add SMTP configuration":
+            raise AssertionError("Unconfigured email must offer SMTP configuration")
         if (
             window.settings.theme.focusPolicy() != Qt.StrongFocus
             or window.settings.retention.focusPolicy() != Qt.StrongFocus
@@ -292,25 +292,55 @@ def main() -> int:
         if database.get_setting("cleanup") != {"enabled": True, "days": 90}:
             raise AssertionError("Cleanup enablement must save automatically")
 
-        def accept_resend(dialog):
+        def accept_smtp(dialog):
+            dialog.host.setText("smtp.example.com")
+            dialog.port.setValue(587)
+            dialog.security.setCurrentIndex(dialog.security.findData("starttls"))
+            dialog.username.setText("alerts@example.com")
+            dialog.password.setText("visual-secret")
             dialog.email_from.setText("EyeNine <alerts@example.com>")
             dialog.email_to.setText("oncall@example.com")
-            dialog.api_key.setText("re_visual_test")
-            dialog.auth_succeeded = True
-            dialog.verification_detail = "Authenticated · 1 verified domain"
+            dialog.test_succeeded = True
+            dialog.resolved_password = "visual-secret"
+            dialog.verification_detail = "Authenticated · STARTTLS"
             return QDialog.Accepted
 
-        with patch.object(ResendAccountDialog, "exec", return_value=QDialog.Accepted):
+        with patch.object(SMTPConfigDialog, "exec", return_value=QDialog.Accepted):
             window.settings.account_action.click()
-        if database.get_setting("email", {}).get("auth_verified"):
-            raise AssertionError("Resend settings must not save before authentication succeeds")
-        with patch.object(ResendAccountDialog, "exec", new=accept_resend):
+        if database.get_setting("smtp", {}).get("connection_verified"):
+            raise AssertionError("SMTP settings must not save before the connection test succeeds")
+        with patch.object(SMTPConfigDialog, "exec", new=accept_smtp):
             window.settings.account_action.click()
-        saved_email = database.get_setting("email")
-        if not saved_email.get("auth_verified") or window.settings.account_action.text() != "Remove account":
-            raise AssertionError("Only an authenticated Resend account may be saved and displayed")
-        if "alerts@example.com" not in window.settings.account_summary.text():
-            raise AssertionError("Connected Resend account details must be static and visible")
+        saved_smtp = database.get_setting("smtp")
+        if (
+            not saved_smtp.get("connection_verified")
+            or window.settings.account_action.text() != "Edit configuration"
+            or not window.settings.remove_account.isVisible()
+        ):
+            raise AssertionError("Tested SMTP settings must be saved with edit and remove actions")
+        if "smtp.example.com:587" not in window.settings.account_summary.text():
+            raise AssertionError("Configured SMTP details must be visible")
+
+        def edit_smtp(dialog):
+            if dialog.host.text() != "smtp.example.com" or dialog.email_to.text() != "oncall@example.com":
+                raise AssertionError("Editing SMTP must prefill the configured values")
+            if dialog.password.text() or dialog._saved_password != "visual-secret":
+                raise AssertionError("Editing SMTP must retain the saved password without revealing it")
+            dialog.host.setText("smtp-edited.example.com")
+            dialog.test_succeeded = True
+            dialog.resolved_password = dialog._saved_password
+            dialog.verification_detail = "Authenticated · STARTTLS"
+            return QDialog.Accepted
+
+        with patch.object(SMTPConfigDialog, "exec", new=edit_smtp):
+            window.settings.account_action.click()
+        if database.get_setting("smtp")["host"] != "smtp-edited.example.com":
+            raise AssertionError("Edited SMTP values must replace the saved configuration")
+        smtp_dialog = SMTPConfigDialog(
+            database.get_setting("smtp"), window.secrets.get("smtp_password"), window
+        )
+        all_issues.extend(capture(app, smtp_dialog, "smtp-config-light", (620, 560)))
+        smtp_dialog.close()
         scroll_visible_page_to_bottom(app, window)
         all_issues.extend(capture(app, window, "settings-light-bottom", (980, 700)))
 
@@ -458,6 +488,11 @@ def main() -> int:
         capture_combo_popup(app, window.settings.retention, "settings-retention-options-dark")
         scroll_visible_page_to_bottom(app, window)
         all_issues.extend(capture(app, window, "settings-dark-bottom", (980, 700)))
+        smtp_dialog = SMTPConfigDialog(
+            database.get_setting("smtp"), window.secrets.get("smtp_password"), window
+        )
+        all_issues.extend(capture(app, smtp_dialog, "smtp-config-dark", (620, 560)))
+        smtp_dialog.close()
         export_range = ExportRangeDialog(window)
         all_issues.extend(capture(app, export_range, "export-range-dark", (520, 300)))
         export_range.close()

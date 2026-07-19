@@ -25,13 +25,14 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from .alerts import SecretStore, validate_resend_credentials
+from .alerts import SecretStore, validate_smtp_connection
 from .database import Database
 from .exporter import export_history
 from .models import Endpoint, HistoryRecord, Status
@@ -583,48 +584,74 @@ class EndpointDetailPage(QWidget):
             QMessageBox.information(self, "Export complete", f"Exported {count:,} checks.")
 
 
-class ResendAuthThread(QThread):
+class SMTPTestThread(QThread):
     completed = Signal(bool, str)
 
-    def __init__(self, api_key: str, parent=None):
+    def __init__(self, config: dict, password: str, parent=None):
         super().__init__(parent)
-        self.api_key = api_key
+        self.config = config
+        self.password = password
 
     def run(self) -> None:
-        self.completed.emit(*validate_resend_credentials(self.api_key))
+        self.completed.emit(*validate_smtp_connection(self.config, self.password))
 
 
-class ResendAccountDialog(QDialog):
+class SMTPConfigDialog(QDialog):
     def __init__(
         self,
-        sender: str = "",
-        recipients: str = "",
-        api_key: str = "",
+        config: dict | None = None,
+        saved_password: str = "",
         parent=None,
     ):
         super().__init__(parent)
-        self.setWindowTitle("Add Resend account")
+        config = config or {}
+        editing = bool(config.get("host"))
+        self.setWindowTitle("Edit SMTP configuration" if editing else "Add SMTP configuration")
         self.setMinimumWidth(560)
-        self.auth_succeeded = False
+        self.test_succeeded = False
         self.verification_detail = ""
-        self._worker: ResendAuthThread | None = None
+        self.resolved_password = saved_password
+        self._saved_password = saved_password
+        self._worker: SMTPTestThread | None = None
         layout = QVBoxLayout(self)
         note = _muted(
-            "EyeNine will authenticate with Resend before storing these account settings. "
-            "No email is sent during the test."
+            "EyeNine will connect to the server and authenticate before saving. "
+            "The test does not send an email."
         )
         layout.addWidget(note)
         form = QFormLayout()
-        self.email_from = QLineEdit(sender)
+        self.host = QLineEdit(str(config.get("host", "")))
+        self.host.setPlaceholderText("smtp.example.com")
+        self.port = QSpinBox()
+        self.port.setRange(1, 65_535)
+        self.port.setValue(int(config.get("port", 587)))
+        self.port.setMaximumWidth(160)
+        self.security = ScrollSafeComboBox()
+        self.security.addItem("STARTTLS", "starttls")
+        self.security.addItem("SSL/TLS", "ssl")
+        self.security.addItem("None", "none")
+        self.security.setCurrentIndex(
+            max(0, self.security.findData(config.get("security", "starttls")))
+        )
+        self.security.setMaximumWidth(220)
+        self.username = QLineEdit(str(config.get("username", "")))
+        self.username.setPlaceholderText("Optional")
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.Password)
+        self.password.setPlaceholderText(
+            "Leave blank to keep the saved password" if saved_password else "Optional"
+        )
+        self.email_from = QLineEdit(str(config.get("from", "")))
         self.email_from.setPlaceholderText("EyeNine <alerts@yourdomain.com>")
-        self.email_to = QLineEdit(recipients)
+        self.email_to = QLineEdit(str(config.get("to", "")))
         self.email_to.setPlaceholderText("you@example.com, oncall@example.com")
-        self.api_key = QLineEdit(api_key)
-        self.api_key.setEchoMode(QLineEdit.Password)
-        self.api_key.setPlaceholderText("re_…")
+        form.addRow("SMTP server", self.host)
+        form.addRow("Port", self.port)
+        form.addRow("Security", self.security)
+        form.addRow("Username", self.username)
+        form.addRow("Password", self.password)
         form.addRow("From", self.email_from)
         form.addRow("Recipients", self.email_to)
-        form.addRow("API key", self.api_key)
         layout.addLayout(form)
         self.test_status = QLabel("")
         self.test_status.setWordWrap(True)
@@ -632,23 +659,32 @@ class ResendAccountDialog(QDialog):
         layout.addWidget(self.test_status)
         self.buttons = QDialogButtonBox(QDialogButtonBox.Cancel | QDialogButtonBox.Ok)
         self.test_button = self.buttons.button(QDialogButtonBox.Ok)
-        self.test_button.setText("Test and add account")
+        self.test_button.setText("Test and save")
         self.test_button.setProperty("primary", True)
         self.buttons.accepted.connect(self._start_test)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
 
     def _start_test(self) -> None:
-        if not self.email_from.text().strip() or not self.email_to.text().strip():
-            QMessageBox.warning(self, "Account details required", "Enter a sender and at least one recipient.")
+        if not self.host.text().strip():
+            QMessageBox.warning(self, "SMTP server required", "Enter an SMTP server hostname.")
             return
-        if not self.api_key.text().strip():
-            QMessageBox.warning(self, "API key required", "Enter a Resend API key to authenticate.")
+        if not self.email_from.text().strip() or not self.email_to.text().strip():
+            QMessageBox.warning(
+                self, "Email addresses required", "Enter a sender and at least one recipient."
+            )
+            return
+        password = self.password.text() or self._saved_password
+        if self.username.text().strip() and not password:
+            QMessageBox.warning(
+                self, "Password required", "Enter the password for the SMTP username."
+            )
             return
         self.test_button.setEnabled(False)
         self.buttons.button(QDialogButtonBox.Cancel).setEnabled(False)
-        self.test_status.setText("Authenticating with Resend…")
-        self._worker = ResendAuthThread(self.api_key.text().strip(), self)
+        self.test_status.setStyleSheet("")
+        self.test_status.setText("Testing SMTP connection…")
+        self._worker = SMTPTestThread(self.configuration(), password, self)
         self._worker.completed.connect(self._test_completed)
         self._worker.start()
 
@@ -669,6 +705,16 @@ class ResendAccountDialog(QDialog):
         if self._worker and self._worker.isRunning():
             return
         super().reject()
+
+    def configuration(self) -> dict:
+        return {
+            "host": self.host.text().strip(),
+            "port": self.port.value(),
+            "security": self.security.currentData(),
+            "username": self.username.text().strip(),
+            "from": self.email_from.text().strip(),
+            "to": self.email_to.text().strip(),
+        }
 
 
 class SettingsPage(QWidget):
@@ -717,22 +763,25 @@ class SettingsPage(QWidget):
         storage_form.addRow("", self.cleanup_now)
         layout.addWidget(storage)
 
-        email = QGroupBox("Email alerts · Resend")
+        email = QGroupBox("Email alerts · SMTP")
         email_layout = QVBoxLayout(email)
         self.account_summary = QLabel()
         self.account_summary.setWordWrap(True)
         self.account_summary.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.account_summary.setProperty("muted", True)
-        self.account_action = QPushButton("Add account")
-        self.account_action.setMaximumWidth(180)
+        account_buttons = QHBoxLayout()
+        self.account_action = QPushButton("Add SMTP configuration")
+        self.account_action.setMaximumWidth(220)
         self.account_action.clicked.connect(self._account_action_requested)
-        resend_link = QLabel('Resend is a hosted email delivery service. <a href="https://resend.com">Learn about Resend</a>.')
-        resend_link.setOpenExternalLinks(True)
-        resend_link.setWordWrap(True)
-        resend_link.setProperty("muted", True)
+        self.remove_account = QPushButton("Remove configuration")
+        self.remove_account.setProperty("danger", True)
+        self.remove_account.setMaximumWidth(220)
+        self.remove_account.clicked.connect(self._remove_smtp_config)
+        account_buttons.addWidget(self.account_action)
+        account_buttons.addWidget(self.remove_account)
+        account_buttons.addStretch()
         email_layout.addWidget(self.account_summary)
-        email_layout.addWidget(self.account_action, 0, Qt.AlignLeft)
-        email_layout.addWidget(resend_link)
+        email_layout.addLayout(account_buttons)
         layout.addWidget(email)
 
         data = QGroupBox("Export all data")
@@ -774,7 +823,7 @@ class SettingsPage(QWidget):
             days = cleanup.get("days", 90)
             self._set_retention_days(int(days) if days else None)
             self._sync_cleanup_controls()
-            self._refresh_resend_account()
+            self._refresh_smtp_config()
         finally:
             self._loading = False
 
@@ -791,74 +840,80 @@ class SettingsPage(QWidget):
         )
 
     def _account_action_requested(self) -> None:
-        email = self.database.get_setting("email", {})
-        if self._resend_connected(email):
-            self._remove_resend_account()
-        else:
-            self._add_resend_account(email)
-
-    def _add_resend_account(self, email: dict) -> None:
-        dialog = ResendAccountDialog(
-            email.get("from", ""),
-            email.get("to", ""),
-            self.secrets.get("resend_api_key"),
+        config = self.database.get_setting("smtp", {})
+        dialog = SMTPConfigDialog(
+            config,
+            self.secrets.get("smtp_password"),
             self,
         )
-        if dialog.exec() != QDialog.Accepted or not dialog.auth_succeeded:
+        if dialog.exec() != QDialog.Accepted or not dialog.test_succeeded:
             return
-        self.secrets.set("resend_api_key", dialog.api_key.text().strip())
-        self.database.set_setting(
-            "email",
+        saved = dialog.configuration()
+        saved.update(
             {
-                "from": dialog.email_from.text().strip(),
-                "to": dialog.email_to.text().strip(),
-                "auth_verified": True,
+                "connection_verified": True,
                 "verified_at": datetime.now(UTC).isoformat(timespec="seconds"),
                 "verification": dialog.verification_detail,
-            },
+            }
         )
-        self._refresh_resend_account()
+        if saved["username"]:
+            self.secrets.set("smtp_password", dialog.resolved_password)
+        else:
+            self.secrets.delete("smtp_password")
+        self.database.set_setting("smtp", saved)
+        self.database.set_setting("email", {})
+        self.secrets.delete("resend_api_key")
+        self._refresh_smtp_config()
 
-    def _remove_resend_account(self) -> None:
+    def _remove_smtp_config(self) -> None:
         dialog = QMessageBox(self)
-        dialog.setWindowTitle("Remove Resend account?")
-        dialog.setText("EyeNine will remove the saved API key and email account details.")
+        dialog.setWindowTitle("Remove SMTP configuration?")
+        dialog.setText("EyeNine will remove the saved SMTP settings and password.")
         dialog.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
         dialog.setDefaultButton(QMessageBox.Cancel)
-        dialog.button(QMessageBox.Yes).setText("Remove account")
+        dialog.button(QMessageBox.Yes).setText("Remove configuration")
         dialog.button(QMessageBox.Yes).setProperty("danger", True)
         if dialog.exec() != QMessageBox.Yes:
             return
-        self.secrets.delete("resend_api_key")
-        self.database.set_setting("email", {})
-        self._refresh_resend_account()
+        self.secrets.delete("smtp_password")
+        self.database.set_setting("smtp", {})
+        self._refresh_smtp_config()
 
-    def _refresh_resend_account(self) -> None:
-        email = self.database.get_setting("email", {})
-        if self._resend_connected(email):
-            verification = email.get("verification", "Authenticated")
+    def _refresh_smtp_config(self) -> None:
+        config = self.database.get_setting("smtp", {})
+        if self._smtp_connected(config):
+            verification = config.get("verification", "Connection verified")
+            username = config.get("username") or "No authentication"
             self.account_summary.setText(
-                f"{verification}\nFrom: {email['from']}\nRecipients: {email['to']}"
+                f"{verification}\n"
+                f"Server: {config['host']}:{config['port']} · "
+                f"{self._security_text(config.get('security', 'starttls'))}\n"
+                f"Username: {username}\nFrom: {config['from']}\nRecipients: {config['to']}"
             )
-            self.account_action.setText("Remove account")
-            self.account_action.setProperty("danger", True)
+            self.account_action.setText("Edit configuration")
+            self.remove_account.show()
         else:
-            message = "No Resend account connected."
-            if email.get("from") or self.secrets.get("resend_api_key"):
-                message += " Add the account again to authenticate the saved details."
-            self.account_summary.setText(message)
-            self.account_action.setText("Add account")
-            self.account_action.setProperty("danger", False)
+            self.account_summary.setText("No SMTP configuration saved.")
+            self.account_action.setText("Add SMTP configuration")
+            self.remove_account.hide()
         self.account_action.style().unpolish(self.account_action)
         self.account_action.style().polish(self.account_action)
 
-    def _resend_connected(self, email: dict | None = None) -> bool:
-        email = email if email is not None else self.database.get_setting("email", {})
+    def _smtp_connected(self, config: dict | None = None) -> bool:
+        config = config if config is not None else self.database.get_setting("smtp", {})
         return bool(
-            email.get("auth_verified")
-            and email.get("from")
-            and email.get("to")
-            and self.secrets.get("resend_api_key")
+            config.get("connection_verified")
+            and config.get("host")
+            and config.get("port")
+            and config.get("from")
+            and config.get("to")
+            and (not config.get("username") or self.secrets.get("smtp_password"))
+        )
+
+    @staticmethod
+    def _security_text(value: str) -> str:
+        return {"starttls": "STARTTLS", "ssl": "SSL/TLS", "none": "No encryption"}.get(
+            value, value
         )
 
     def _cleanup(self) -> None:
