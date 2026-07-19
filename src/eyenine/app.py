@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import os
+import signal
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QLockFile, QObject, QStandardPaths, Qt
+from PySide6.QtCore import QEvent, QLockFile, QObject, QStandardPaths, Qt, QTimer
 from PySide6.QtWidgets import QAbstractButton, QApplication, QMessageBox
 
 from .alerts import SecretStore
@@ -58,8 +59,25 @@ def main() -> int:
         database = Database(data_dir / "eyenine.sqlite3")
         secrets = SecretStore(data_dir / "secrets.json")
         window = MainWindow(database, secrets)
+        previous_handlers: dict[signal.Signals, object] = {}
+
+        def request_shutdown(_signum, _frame) -> None:
+            window.quit_application()
+
+        for interrupt in (signal.SIGINT, signal.SIGTERM):
+            previous_handlers[interrupt] = signal.getsignal(interrupt)
+            signal.signal(interrupt, request_shutdown)
+        # Python dispatches signal handlers between bytecode instructions. This
+        # heartbeat keeps the Qt event loop from delaying Ctrl+C while idle.
+        signal_heartbeat = QTimer(app)
+        signal_heartbeat.timeout.connect(lambda: None)
+        signal_heartbeat.start(100)
         window.show()
-        return app.exec()
+        try:
+            return app.exec()
+        finally:
+            for interrupt, handler in previous_handlers.items():
+                signal.signal(interrupt, handler)
     finally:
         lock.unlock()
 
