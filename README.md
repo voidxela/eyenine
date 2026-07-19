@@ -59,7 +59,7 @@ Checks run concurrently in a bounded worker pool. Network work never runs on the
 
 Desktop notifications are enabled for new endpoints. EyeNine alerts once when a failure incident opens, then stays quiet until recovery instead of sending a message on every failed check. Configure a higher consecutive-failure count to reduce transient alerts.
 
-EyeNine uses Qt's native notification and system-tray integration. Notification display remains subject to the desktop's notification permissions and do-not-disturb settings. KDE Plasma, GNOME, COSMIC, Windows, and macOS use their corresponding native notification surface; clicking a notification opens EyeNine on the endpoint involved. On desktops without a system tray, closing the window leaves it minimized so monitoring is not stranded invisibly.
+EyeNine uses Qt's native notification and system-tray integration. Notification display remains subject to the desktop's notification permissions and do-not-disturb settings. KDE Plasma, GNOME, COSMIC, Windows, and macOS use their corresponding native notification surface; clicking a notification opens EyeNine on the endpoint involved. On COSMIC, EyeNine activates the desktop's status-notifier watcher before registering its icon. If no usable tray host exists, closing the window exits instead of leaving monitoring hidden without an accessible icon.
 
 ### Resend email
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import sys
 from collections import deque
 from datetime import UTC, datetime
 
@@ -32,6 +34,69 @@ from .wizard import EndpointWizard
 
 class ResultBridge(QObject):
     result = Signal(object)
+
+
+def _cosmic_desktop() -> bool:
+    desktop = ":".join(
+        value for value in (
+            os.getenv("XDG_CURRENT_DESKTOP", ""),
+            os.getenv("XDG_SESSION_DESKTOP", ""),
+        ) if value
+    )
+    return "cosmic" in desktop.casefold()
+
+
+def _dbus_call(
+    service: str, path: str, interface: str, method: str, arguments: list | None = None,
+    timeout_ms: int = 1000,
+):
+    try:
+        from PySide6.QtDBus import QDBus, QDBusConnection, QDBusMessage
+
+        bus = QDBusConnection.sessionBus()
+        if not bus.isConnected():
+            return None
+        message = QDBusMessage.createMethodCall(service, path, interface, method)
+        if arguments:
+            message.setArguments(arguments)
+        reply = bus.call(message, QDBus.CallMode.Block, timeout_ms)
+        if reply.type() == QDBusMessage.MessageType.ErrorMessage:
+            return None
+        return reply.arguments()
+    except (ImportError, RuntimeError, TypeError):
+        return None
+
+
+def _dbus_name_has_owner(name: str) -> bool | None:
+    result = _dbus_call(
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "NameHasOwner",
+        [name],
+    )
+    return bool(result[0]) if result else None
+
+
+def _activate_cosmic_tray_watcher() -> None:
+    # COSMIC's status-area watcher is intentionally D-Bus activated by clients.
+    # Registering this connection both starts it and keeps it alive for EyeNine.
+    _dbus_call(
+        "com.system76.CosmicStatusNotifierWatcher",
+        "/CosmicStatusNotifierWatcher",
+        "com.system76.CosmicStatusNotifierWatcher",
+        "RegisterApplet",
+        timeout_ms=1500,
+    )
+
+
+def system_tray_available(*, activate_cosmic: bool = True) -> bool:
+    if sys.platform == "linux" and _cosmic_desktop() and activate_cosmic:
+        _activate_cosmic_tray_watcher()
+    if sys.platform == "linux" and (os.getenv("WAYLAND_DISPLAY") or _cosmic_desktop()):
+        watcher = _dbus_name_has_owner("org.kde.StatusNotifierWatcher")
+        return bool(watcher)
+    return QSystemTrayIcon.isSystemTrayAvailable()
 
 
 class NativeNotifier(QObject):
@@ -91,7 +156,11 @@ class MainWindow(QMainWindow):
 
         self.icon = app_icon()
         self.setWindowIcon(self.icon)
+        self._tray_available = system_tray_available()
         self.tray = self._create_tray()
+        self.tray_retry_timer = QTimer(self)
+        self.tray_retry_timer.timeout.connect(self._refresh_tray_availability)
+        self.tray_retry_timer.start(5000)
         self.notifier = NativeNotifier(self.tray, self)
         self.notifier.endpoint_clicked.connect(self.show_endpoint)
         self.email_alerter = ResendAlerter(database, secrets)
@@ -178,10 +247,19 @@ class MainWindow(QMainWindow):
         menu.addAction(quit_action)
         tray.setContextMenu(menu)
         tray.activated.connect(self._tray_activated)
-        # Qt will register a visible icon automatically if a tray host appears
-        # after startup, which is important while desktop shells are restarting.
-        tray.show()
+        if self._tray_available:
+            tray.show()
         return tray
+
+    def _refresh_tray_availability(self) -> None:
+        available = system_tray_available(activate_cosmic=False)
+        if available == self._tray_available:
+            return
+        self._tray_available = available
+        if available:
+            self.tray.show()
+        else:
+            self.tray.hide()
 
     @Slot(object)
     def _check_completed(self, result: CheckResult) -> None:
@@ -325,7 +403,7 @@ class MainWindow(QMainWindow):
             self.open_window()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if not self._quitting and QSystemTrayIcon.isSystemTrayAvailable() and self.tray.isVisible():
+        if not self._quitting and self._tray_available and self.tray.isVisible():
             event.ignore()
             self.hide()
             if not self._hidden_notice_shown:
@@ -349,6 +427,7 @@ class MainWindow(QMainWindow):
             return
         self._quitting = True
         self.poll_timer.stop()
+        self.tray_retry_timer.stop()
         self.scheduler.shutdown()
         self.email_alerter.shutdown()
         self.tray.hide()
