@@ -255,14 +255,14 @@ def _stylesheet(c: dict[str, Any]) -> str:
     }}
     QSpinBox, QDoubleSpinBox {{ padding-right: 30px; }}
     QSpinBox::up-button, QDoubleSpinBox::up-button {{
-        subcontrol-origin: border; subcontrol-position: top right; width: 26px;
+        subcontrol-origin: padding; subcontrol-position: top right; width: 26px;
         background: {c['surface_alt']}; border: none; border-left: 1px solid {c['border']};
-        border-bottom: 1px solid {c['border']}; border-top-right-radius: 5px;
+        border-bottom: 1px solid {c['border']}; border-top-right-radius: 4px;
     }}
     QSpinBox::down-button, QDoubleSpinBox::down-button {{
-        subcontrol-origin: border; subcontrol-position: bottom right; width: 26px;
+        subcontrol-origin: padding; subcontrol-position: bottom right; width: 26px;
         background: {c['surface_alt']}; border: none; border-left: 1px solid {c['border']};
-        border-bottom-right-radius: 5px;
+        border-bottom-right-radius: 4px;
     }}
     QSpinBox::up-button:hover, QSpinBox::down-button:hover,
     QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{ background: {c['primary_soft']}; }}
