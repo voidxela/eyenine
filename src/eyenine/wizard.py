@@ -284,7 +284,7 @@ class SchedulePage(QWizardPage):
         self.latency.setRange(1, 120000)
         self.latency.setSuffix(" ms")
         self.latency.setValue(endpoint.latency_warning_ms if endpoint and endpoint.latency_warning_ms else 1000)
-        self.latency_enabled.setChecked(endpoint is not None and endpoint.latency_warning_ms is not None)
+        self.latency_enabled.setChecked(endpoint is None or endpoint.latency_warning_ms is not None)
         self.latency.setEnabled(self.latency_enabled.isChecked())
         self.latency_enabled.toggled.connect(self.latency.setEnabled)
         self.degraded_up = QCheckBox("Count degraded checks as uptime in SLA calculations")

@@ -62,7 +62,7 @@ class Endpoint:
     timeout_seconds: float = 8.0
     success_policy: str = "all"
     success_threshold: int = 1
-    latency_warning_ms: float | None = None
+    latency_warning_ms: float | None = 1000.0
     degraded_counts_as_up: bool = True
     notifications_enabled: bool = True
     notify_after_failures: int = 1
@@ -110,4 +110,3 @@ class HistoryRecord:
     response_ms: float
     message: str
     detail: dict[str, Any]
-
