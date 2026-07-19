@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import sys
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -88,15 +91,78 @@ def effective_dark(app: QApplication, preference: str) -> bool:
 
 
 def capture_system_theme(app: QApplication) -> bool:
-    """Remember the untouched OS palette for platforms reporting Unknown."""
+    """Remember the OS preference before EyeNine replaces the application palette."""
     palette_dark = app.palette().color(QPalette.Window).lightness() < 128
-    try:
-        scheme = app.styleHints().colorScheme()
-        detected = scheme == Qt.ColorScheme.Dark or palette_dark
-    except Exception:
-        detected = palette_dark
+    detected = _cosmic_system_dark()
+    if detected is None:
+        detected = _portal_system_dark()
+    if detected is None:
+        try:
+            scheme = app.styleHints().colorScheme()
+            detected = scheme == Qt.ColorScheme.Dark or palette_dark
+        except Exception:
+            detected = palette_dark
     app.setProperty("eyenineSystemDark", detected)
     return detected
+
+
+def _cosmic_system_dark() -> bool | None:
+    """Read COSMIC's authoritative theme-mode setting when COSMIC is active."""
+    if sys.platform != "linux":
+        return None
+    desktop = ":".join(
+        value for value in (
+            os.getenv("XDG_CURRENT_DESKTOP", ""),
+            os.getenv("XDG_SESSION_DESKTOP", ""),
+        ) if value
+    ).casefold()
+    if "cosmic" not in desktop:
+        return None
+    config_home = os.getenv("HOST_XDG_CONFIG_HOME") or os.getenv("XDG_CONFIG_HOME")
+    if config_home:
+        root = Path(config_home).expanduser()
+    else:
+        root = Path.home() / ".config"
+    try:
+        value = (root / "cosmic" / "com.system76.CosmicTheme.Mode" / "v1" / "is_dark").read_text(
+            encoding="utf-8"
+        ).strip().casefold()
+    except OSError:
+        return None
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    return None
+
+
+def _portal_system_dark() -> bool | None:
+    """Ask the cross-desktop settings portal (1 = dark, 2 = light)."""
+    if sys.platform != "linux":
+        return None
+    try:
+        from PySide6.QtDBus import QDBus, QDBusConnection, QDBusMessage
+
+        bus = QDBusConnection.sessionBus()
+        if not bus.isConnected():
+            return None
+        message = QDBusMessage.createMethodCall(
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+            "Read",
+        )
+        message.setArguments(["org.freedesktop.appearance", "color-scheme"])
+        reply = bus.call(message, QDBus.CallMode.Block, 750)
+        if reply.type() == QDBusMessage.MessageType.ErrorMessage or not reply.arguments():
+            return None
+        value = reply.arguments()[0]
+        while callable(getattr(value, "variant", None)):
+            value = value.variant()
+        scheme = int(value)
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return None
+    return True if scheme == 1 else False if scheme == 2 else None
 
 
 def apply_theme(app: QApplication, preference: str) -> dict[str, Any]:
