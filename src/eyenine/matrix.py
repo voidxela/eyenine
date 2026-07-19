@@ -2,7 +2,16 @@ from __future__ import annotations
 
 from html import escape
 
-from PySide6.QtCore import QLineF, QRectF, Qt, Signal
+from PySide6.QtCore import (
+    QAbstractAnimation,
+    Property,
+    QEasingCurve,
+    QLineF,
+    QPropertyAnimation,
+    QRectF,
+    Qt,
+    Signal,
+)
 from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPen
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -80,8 +89,13 @@ class ViewSwitcher(QFrame):
 
     def __init__(self, mode: str = "standard", parent: QWidget | None = None):
         super().__init__(parent)
+        self._indicator_position = 0.0
+        self._indicator_animation = QPropertyAnimation(
+            self, b"indicatorPosition", self
+        )
         self.setProperty("viewSwitcher", True)
         self.setAccessibleName("Endpoint view")
+        self.setFixedSize(77, 34)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(2, 2, 2, 2)
         layout.setSpacing(1)
@@ -104,10 +118,182 @@ class ViewSwitcher(QFrame):
 
     def set_mode(self, mode: str) -> None:
         normalized = "matrix" if mode == "matrix" else "standard"
+        self._indicator_animation.stop()
+        self.set_indicator_position(1.0 if normalized == "matrix" else 0.0)
         self.group.button(1 if normalized == "matrix" else 0).setChecked(True)
+
+    def animate_to(
+        self,
+        mode: str,
+        *,
+        duration: int,
+        easing: QEasingCurve.Type = QEasingCurve.InOutCubic,
+    ) -> None:
+        normalized = "matrix" if mode == "matrix" else "standard"
+        target = 1.0 if normalized == "matrix" else 0.0
+        self.group.button(1 if normalized == "matrix" else 0).setChecked(True)
+        self._indicator_animation.stop()
+        self._indicator_animation.setDuration(duration)
+        self._indicator_animation.setEasingCurve(easing)
+        self._indicator_animation.setStartValue(self._indicator_position)
+        self._indicator_animation.setEndValue(target)
+        self._indicator_animation.start()
+
+    def get_indicator_position(self) -> float:
+        return self._indicator_position
+
+    def set_indicator_position(self, value: float) -> None:
+        self._indicator_position = max(0.0, min(1.0, value))
+        self.update()
+
+    indicatorPosition = Property(
+        float, get_indicator_position, set_indicator_position
+    )
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        palette = colors(self)
+        start = self.standard_button.geometry()
+        end = self.matrix_button.geometry()
+        x = start.x() + (end.x() - start.x()) * self._indicator_position
+        rect = QRectF(x, start.y(), start.width(), start.height())
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(palette["border_strong"]), 1))
+        painter.setBrush(QColor(palette["surface"]))
+        painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 5, 5)
 
     def mode(self) -> str:
         return "matrix" if self.matrix_button.isChecked() else "standard"
+
+
+class SlideViewContainer(QWidget):
+    """Clip and slide two complete result views without an intermediate swap."""
+
+    transition_finished = Signal()
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.active_widget: QWidget | None = None
+        self.incoming_widget: QWidget | None = None
+        self._outgoing_widget: QWidget | None = None
+        self._slide_direction = 1
+        self._slide_progress = 1.0
+        self._slide_animation = QPropertyAnimation(
+            self, b"slideProgress", self
+        )
+        self._slide_animation.finished.connect(self._finish_transition)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    @property
+    def is_animating(self) -> bool:
+        return self._slide_animation.state() == QAbstractAnimation.Running
+
+    def get_slide_progress(self) -> float:
+        return self._slide_progress
+
+    def set_slide_progress(self, value: float) -> None:
+        self._slide_progress = max(0.0, min(1.0, value))
+        self._apply_slide_positions()
+
+    slideProgress = Property(float, get_slide_progress, set_slide_progress)
+
+    def set_active(self, widget: QWidget) -> None:
+        if self.active_widget is widget:
+            self.sync_height()
+            return
+        if self.active_widget:
+            self.active_widget.deleteLater()
+        widget.setParent(self)
+        widget.show()
+        self.active_widget = widget
+        self.sync_height()
+
+    def sync_height(self) -> None:
+        if not self.active_widget or self.is_animating:
+            return
+        height = max(1, self.active_widget.sizeHint().height())
+        self.setFixedHeight(height)
+        self.active_widget.setGeometry(0, 0, self.width(), height)
+
+    def slide_to(
+        self,
+        widget: QWidget,
+        *,
+        direction: int,
+        duration: int,
+        easing: QEasingCurve.Type = QEasingCurve.InOutCubic,
+    ) -> None:
+        if not self.active_widget:
+            self.set_active(widget)
+            self.transition_finished.emit()
+            return
+        if self.is_animating:
+            return
+        direction = 1 if direction >= 0 else -1
+        width = max(1, self.width())
+        outgoing = self.active_widget
+        incoming = widget
+        incoming.setParent(self)
+        incoming.show()
+        outgoing_height = max(1, outgoing.sizeHint().height())
+        incoming_height = max(1, incoming.sizeHint().height())
+        self.setFixedHeight(max(outgoing_height, incoming_height))
+        outgoing.setGeometry(0, 0, width, outgoing_height)
+        incoming.setGeometry(width, 0, width, incoming_height)
+        incoming.raise_()
+        self._slide_direction = direction
+        self._outgoing_widget = outgoing
+        self.incoming_widget = incoming
+        self._slide_animation.stop()
+        self._slide_animation.setDuration(duration)
+        self._slide_animation.setStartValue(0.0)
+        self._slide_animation.setEndValue(1.0)
+        self._slide_animation.setEasingCurve(easing)
+        self.set_slide_progress(0.0)
+        self._slide_animation.start()
+
+    def _apply_slide_positions(self) -> None:
+        if not self._outgoing_widget or not self.incoming_widget:
+            return
+        width = self.width()
+        outgoing_x = round(
+            -self._slide_direction * width * self._slide_progress
+        )
+        incoming_x = round(
+            self._slide_direction * width * (1.0 - self._slide_progress)
+        )
+        self._outgoing_widget.move(outgoing_x, 0)
+        self.incoming_widget.move(incoming_x, 0)
+
+    def _finish_transition(self) -> None:
+        outgoing = self._outgoing_widget
+        incoming = self.incoming_widget
+        if outgoing:
+            outgoing.hide()
+            outgoing.deleteLater()
+        self.active_widget = incoming
+        self.incoming_widget = None
+        self._outgoing_widget = None
+        if incoming:
+            incoming.move(0, 0)
+        self.sync_height()
+        self.transition_finished.emit()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self.is_animating and self._outgoing_widget and self.incoming_widget:
+            self._outgoing_widget.resize(
+                event.size().width(), self._outgoing_widget.height()
+            )
+            self.incoming_widget.resize(
+                event.size().width(), self.incoming_widget.height()
+            )
+            self._apply_slide_positions()
+        elif self.active_widget:
+            self.active_widget.setGeometry(
+                0, 0, event.size().width(), self.height()
+            )
 
 
 class MatrixStatusDot(QWidget):

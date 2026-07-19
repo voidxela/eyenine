@@ -238,10 +238,9 @@ def _stylesheet(c: dict[str, Any]) -> str:
         min-height: 0; padding: 0; border: none; border-radius: 5px;
         background: transparent; color: {c['muted']};
     }}
-    QPushButton[viewToggle="true"]:hover {{ background: {c['surface']}; color: {c['text']}; }}
-    QPushButton[viewToggle="true"]:checked {{
-        background: {c['surface']}; color: {c['primary']}; border: 1px solid {c['border_strong']};
-    }}
+    QPushButton[viewToggle="true"]:hover {{ color: {c['text']}; }}
+    QPushButton[viewToggle="true"]:checked {{ color: {c['primary']}; }}
+    QPushButton[viewToggle="true"]:disabled {{ background: transparent; border: none; }}
     QPushButton[viewToggle="true"]:focus {{ border: 2px solid {c['focus']}; }}
     QFrame[matrixGrid="true"] {{ background: {c['surface']}; }}
     QFrame[matrixRow="true"] {{

@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import (
     QDateTime,
     QEasingCurve,
-    QPropertyAnimation,
+    QEvent,
     QStandardPaths,
     Qt,
     QThread,
@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
-    QGraphicsOpacityEffect,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -44,7 +43,7 @@ from PySide6.QtWidgets import (
 from .alerts import SecretStore, validate_smtp_connection
 from .database import Database
 from .exporter import export_history
-from .matrix import MatrixGridCard, MatrixRow, ViewSwitcher
+from .matrix import MatrixGridCard, MatrixRow, SlideViewContainer, ViewSwitcher
 from .models import Endpoint, HistoryRecord, Status
 from .widgets import (
     ClickableCard,
@@ -179,6 +178,7 @@ def export_default_path(
 class DashboardPage(QWidget):
     endpoint_selected = Signal(str)
     add_requested = Signal()
+    VIEW_TRANSITION_MS = 240
 
     def __init__(self, database: Database, parent=None):
         super().__init__(parent)
@@ -187,10 +187,17 @@ class DashboardPage(QWidget):
         self._view_mode = "matrix" if saved_view == "matrix" else "standard"
         self._pending_view_mode: str | None = None
         self._matrix_rows: dict[str, MatrixRow] = {}
+        self._incoming_matrix_rows: dict[str, MatrixRow] = {}
+        self._refresh_after_transition = False
+        self._locked_scroll_value = 0
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        scroll, _, self.content_layout = page_shell()
-        root.addWidget(scroll)
+        self.scroll, _, self.content_layout = page_shell()
+        self.scroll.viewport().installEventFilter(self)
+        self.scroll.verticalScrollBar().valueChanged.connect(
+            self._enforce_locked_scroll
+        )
+        root.addWidget(self.scroll)
 
         header = QHBoxLayout()
         titles = QVBoxLayout()
@@ -238,30 +245,28 @@ class DashboardPage(QWidget):
         self.cards_layout = QVBoxLayout(self.cards_widget)
         self.cards_layout.setContentsMargins(0, 0, 0, 0)
         self.cards_layout.setSpacing(12)
-        self.content_layout.addWidget(self.cards_widget)
+        self.results_container = SlideViewContainer()
+        self.results_container.set_active(self.cards_widget)
+        self.results_container.transition_finished.connect(
+            self._finish_view_transition
+        )
+        self.content_layout.addWidget(self.results_container)
         self.content_layout.addStretch()
-        self._view_effect = QGraphicsOpacityEffect(self.cards_widget)
-        self._view_effect.setOpacity(1.0)
-        self.cards_widget.setGraphicsEffect(self._view_effect)
-        self._view_fade_out = QPropertyAnimation(
-            self._view_effect, b"opacity", self
-        )
-        self._view_fade_out.setDuration(110)
-        self._view_fade_out.setEndValue(0.0)
-        self._view_fade_out.setEasingCurve(QEasingCurve.OutCubic)
-        self._view_fade_out.finished.connect(self._finish_view_swap)
-        self._view_fade_in = QPropertyAnimation(
-            self._view_effect, b"opacity", self
-        )
-        self._view_fade_in.setDuration(150)
-        self._view_fade_in.setStartValue(0.0)
-        self._view_fade_in.setEndValue(1.0)
-        self._view_fade_in.setEasingCurve(QEasingCurve.InCubic)
-        self._view_fade_in.finished.connect(self._finish_view_transition)
 
     def refresh(self) -> None:
-        clear_layout(self.cards_layout)
-        self._matrix_rows = {}
+        if self._pending_view_mode is not None:
+            self._refresh_after_transition = True
+            return
+        self._matrix_rows = self._populate_results(
+            self.cards_layout, self._view_mode
+        )
+        self.results_container.sync_height()
+
+    def _populate_results(
+        self, layout: QVBoxLayout, mode: str
+    ) -> dict[str, MatrixRow]:
+        clear_layout(layout)
+        matrix_rows: dict[str, MatrixRow] = {}
         endpoints = self.database.list_endpoints()
         latest = self.database.latest_statuses()
         search = self.search.text().strip().casefold()
@@ -280,23 +285,24 @@ class DashboardPage(QWidget):
             note.setAlignment(Qt.AlignCenter)
             empty_layout.addWidget(heading)
             empty_layout.addWidget(note)
-            self.cards_layout.addWidget(empty)
-            return
-        if self._view_mode == "matrix":
-            self.cards_layout.setSpacing(12)
+            layout.addWidget(empty)
+            return matrix_rows
+        if mode == "matrix":
+            layout.setSpacing(12)
             histories = self.database.history_by_endpoint(
                 [endpoint.id for endpoint in visible], limit_per_endpoint=44
             )
             grid = MatrixGridCard(visible, histories)
             grid.endpoint_selected.connect(self.endpoint_selected)
-            self._matrix_rows = grid.rows
-            self.cards_layout.addWidget(grid)
-            return
-        self.cards_layout.setSpacing(12)
+            matrix_rows = grid.rows
+            layout.addWidget(grid)
+            return matrix_rows
+        layout.setSpacing(12)
         for endpoint in visible:
-            self.cards_layout.addWidget(
+            layout.addWidget(
                 self._endpoint_card(endpoint, latest.get(endpoint.id))
             )
+        return matrix_rows
 
     def refresh_endpoint(self, endpoint_id: str) -> None:
         """Refresh one live card so a completed check does not rebuild the page."""
@@ -329,27 +335,82 @@ class DashboardPage(QWidget):
         if normalized == self._view_mode and self._pending_view_mode is None:
             self.view_switcher.set_mode(normalized)
             return
+        if self._pending_view_mode is not None:
+            self.view_switcher.animate_to(
+                self._pending_view_mode,
+                duration=self.VIEW_TRANSITION_MS,
+                easing=QEasingCurve.InOutCubic,
+            )
+            return
         self._pending_view_mode = normalized
-        self.view_switcher.set_mode(normalized)
+        incoming = QWidget()
+        incoming_layout = QVBoxLayout(incoming)
+        incoming_layout.setContentsMargins(0, 0, 0, 0)
+        incoming_layout.setSpacing(12)
+        self._incoming_matrix_rows = self._populate_results(
+            incoming_layout, normalized
+        )
+        self.view_switcher.animate_to(
+            normalized,
+            duration=self.VIEW_TRANSITION_MS,
+            easing=QEasingCurve.InOutCubic,
+        )
         self.view_switcher.setEnabled(False)
         self.database.set_setting("dashboard_view", normalized)
-        self._view_fade_in.stop()
-        self._view_fade_out.stop()
-        self._view_fade_out.setStartValue(self._view_effect.opacity())
-        self._view_fade_out.start()
+        self._lock_scroll()
+        self.results_container.slide_to(
+            incoming,
+            direction=1 if normalized == "matrix" else -1,
+            duration=self.VIEW_TRANSITION_MS,
+            easing=QEasingCurve.InOutCubic,
+        )
 
-    def _finish_view_swap(self) -> None:
+    def _finish_view_transition(self) -> None:
         if self._pending_view_mode is None:
             return
         self._view_mode = self._pending_view_mode
-        self.refresh()
-        self._view_effect.setOpacity(0.0)
-        self._view_fade_in.start()
-
-    def _finish_view_transition(self) -> None:
-        self._view_effect.setOpacity(1.0)
+        active = self.results_container.active_widget
+        if active and isinstance(active.layout(), QVBoxLayout):
+            self.cards_widget = active
+            self.cards_layout = active.layout()
+        self._matrix_rows = self._incoming_matrix_rows
+        self._incoming_matrix_rows = {}
         self._pending_view_mode = None
         self.view_switcher.setEnabled(True)
+        self._unlock_scroll()
+        if self._refresh_after_transition:
+            self._refresh_after_transition = False
+            self.refresh()
+
+    def _lock_scroll(self) -> None:
+        vertical = self.scroll.verticalScrollBar()
+        horizontal = self.scroll.horizontalScrollBar()
+        self._locked_scroll_value = vertical.value()
+        vertical.setEnabled(False)
+        horizontal.setEnabled(False)
+
+    def _unlock_scroll(self) -> None:
+        vertical = self.scroll.verticalScrollBar()
+        horizontal = self.scroll.horizontalScrollBar()
+        vertical.setEnabled(True)
+        horizontal.setEnabled(True)
+        vertical.setValue(min(self._locked_scroll_value, vertical.maximum()))
+
+    def _enforce_locked_scroll(self, value: int) -> None:
+        if self._pending_view_mode is None or value == self._locked_scroll_value:
+            return
+        vertical = self.scroll.verticalScrollBar()
+        vertical.setValue(min(self._locked_scroll_value, vertical.maximum()))
+
+    def eventFilter(self, watched, event) -> bool:
+        if (
+            watched is self.scroll.viewport()
+            and self._pending_view_mode is not None
+            and event.type() == QEvent.Wheel
+        ):
+            event.accept()
+            return True
+        return super().eventFilter(watched, event)
 
     @staticmethod
     def _matches_search(endpoint: Endpoint, search: str) -> bool:

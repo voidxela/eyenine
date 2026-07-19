@@ -15,7 +15,6 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import (
-    QAbstractAnimation,
     QCoreApplication,
     QEvent,
     QEventLoop,
@@ -247,42 +246,77 @@ def main() -> int:
         all_issues.extend(capture(app, window, "dashboard-light", (1180, 820)))
 
         window.dashboard.search.setText("url")
-        transition_samples: list[tuple[int, float]] = []
+        transition_samples: list[tuple[int, int, int, float]] = []
         transition_sampler = QTimer()
         transition_sampler.setInterval(8)
-        transition_sampler.timeout.connect(
-            lambda: transition_samples.append(
+
+        def sample_transition() -> None:
+            container = window.dashboard.results_container
+            outgoing = container.active_widget
+            incoming = container.incoming_widget
+            transition_samples.append(
                 (
-                    window.dashboard.cards_layout.count(),
-                    window.dashboard._view_effect.opacity(),
+                    outgoing.layout().count() if outgoing and outgoing.layout() else 0,
+                    incoming.layout().count() if incoming and incoming.layout() else 0,
+                    window.dashboard.scroll.verticalScrollBar().value(),
+                    window.dashboard.view_switcher.get_indicator_position(),
                 )
             )
-        )
-        transition_sampler.start()
+
         window.dashboard.view_switcher.matrix_button.click()
-        if window.dashboard._view_fade_out.state() != QAbstractAnimation.Running:
-            raise AssertionError("Switching views must start the fade transition")
+        transition_sampler.timeout.connect(sample_transition)
+        transition_sampler.start()
+        container = window.dashboard.results_container
+        scroll_bar = window.dashboard.scroll.verticalScrollBar()
+        locked_scroll = scroll_bar.value()
+        if not container.is_animating:
+            raise AssertionError("Switching views must start the slide transition")
+        if scroll_bar.isEnabled():
+            raise AssertionError("Dashboard scrolling must lock during a view transition")
         if database.get_setting("dashboard_view") != "matrix":
             raise AssertionError("The selected dashboard view must persist")
         if database.get_setting("dashboard_search") != "url" or window.dashboard.search.text() != "url":
             raise AssertionError("Switching views must preserve and persist the search query")
-        advance_events(210)
-        filtered_matrix_rows = list(window.dashboard._matrix_rows.values())
+        wheel = QWheelEvent(
+            QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, -120),
+            Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False,
+        )
+        if not QApplication.sendEvent(window.dashboard.scroll.viewport(), wheel):
+            raise AssertionError("The locked dashboard must consume wheel events")
+        if scroll_bar.value() != locked_scroll:
+            raise AssertionError("Wheel input must not move the dashboard during a transition")
+        advance_events(110)
+        filtered_matrix_rows = list(window.dashboard._incoming_matrix_rows.values())
         if len(filtered_matrix_rows) != 2:
             raise AssertionError("Matrix search must include the endpoint type")
-        if not 0.0 < window.dashboard._view_effect.opacity() < 1.0:
-            raise AssertionError("The replacement view must fade in from a transparent swap")
+        incoming = container.incoming_widget
+        outgoing = container.active_widget
+        if not incoming or not outgoing or not 0 < incoming.x() < container.width():
+            raise AssertionError("Both complete views must remain visible during the slide")
+        slide_progress = 1.0 - incoming.x() / container.width()
+        selector_progress = window.dashboard.view_switcher.get_indicator_position()
+        if abs(slide_progress - selector_progress) > 0.08:
+            raise AssertionError("The view selector must slide in sync with the content")
+        if abs(outgoing.x() + round(slide_progress * container.width())) > 2:
+            raise AssertionError(
+                "Incoming and outgoing views must share one slide offset "
+                f"({outgoing.x()=}, {incoming.x()=}, {container.width()=})"
+            )
         all_issues.extend(
             capture(app, window, "matrix-transition-midpoint-light", (1180, 820))
         )
-        advance_events(100)
+        advance_events(160)
         transition_sampler.stop()
         if (
-            any(count == 0 for count, _opacity in transition_samples)
-            or window.dashboard._view_effect.opacity() != 1.0
+            any(outgoing_count == incoming_count == 0 for outgoing_count, incoming_count, _, _ in transition_samples)
             or window.dashboard._pending_view_mode is not None
+            or container.is_animating
         ):
             raise AssertionError("View transitions must retain content and finish without flicker")
+        if not scroll_bar.isEnabled() or scroll_bar.value() != locked_scroll:
+            raise AssertionError("The transition must restore scrolling at its original position")
+        if window.dashboard.view_switcher.get_indicator_position() != 1.0:
+            raise AssertionError("The selector must finish directly over the matrix icon")
         if window.dashboard.view_switcher.standard_button.text() or window.dashboard.view_switcher.matrix_button.text():
             raise AssertionError("View switching must use the custom list and matrix icons")
         window.dashboard.search.clear()
@@ -614,7 +648,11 @@ def main() -> int:
         window.show_dashboard()
         all_issues.extend(capture(app, window, "dashboard-dark", (1180, 820)))
         window.dashboard.view_switcher.matrix_button.click()
-        advance_events(300)
+        advance_events(110)
+        all_issues.extend(
+            capture(app, window, "matrix-transition-midpoint-dark", (1180, 820))
+        )
+        advance_events(160)
         all_issues.extend(capture(app, window, "matrix-dark", (980, 700)))
         all_issues.extend(capture(app, window, "matrix-dark", (1180, 820)))
         window.dashboard.view_switcher.standard_button.click()
