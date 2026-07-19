@@ -72,7 +72,7 @@ The API key is stored in the operating system credential vault through `keyring`
 
 ## Data and exports
 
-The `history` table is indexed by endpoint and check time. Deleting an endpoint cascades to its history and incident state after a confirmation dialog. Cleanup defaults to 90 days and runs at most once per calendar day; it can be disabled, changed, or set to unlimited in Settings. Exports prompt for a preset or custom time range, then default to a descriptive filename in Documents before writing CSV or JSON.
+The `history` table is indexed by endpoint and check time. Deleting an endpoint cascades to its history and incident state after a confirmation dialog. Cleanup defaults to 90 days and runs at most once per calendar day; it can be disabled, changed, or set to Forever in Settings. Exports prompt for a preset or custom time range, then default to a descriptive filename in Documents before writing CSV or JSON.
 
 CSV exports flatten strategy detail into a JSON column. JSON exports use this envelope:
 

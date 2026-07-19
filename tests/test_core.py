@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import json
+import io
 import socket
+import sys
 import threading
 import unittest
+import urllib.error
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from eyenine.alerts import AlertCoordinator
+from eyenine.alerts import AlertCoordinator, ResendAlerter, SecretStore, validate_resend_credentials
 from eyenine.database import Database
 from eyenine.exporter import export_history
 from eyenine.models import (
@@ -204,6 +207,76 @@ class CoreTestCase(unittest.TestCase):
         up = CheckResult(endpoint.id, datetime.now(UTC).isoformat(), Status.UP, 1, "up", [])
         coordinator.handle(endpoint, up)
         self.assertEqual(notifications[-1], (Status.UP, True))
+
+    def test_resend_account_requires_verified_authentication(self):
+        secrets = SecretStore(Path(self.temp.name) / "secrets.json")
+        with patch.dict(sys.modules, {"keyring": None}):
+            secrets.set("resend_api_key", "re_test")
+            alerter = ResendAlerter(self.db, secrets)
+            self.db.set_setting("email", {"from": "a@example.com", "to": "b@example.com"})
+            self.assertFalse(alerter.configured())
+            self.db.set_setting(
+                "email",
+                {
+                    "from": "a@example.com",
+                    "to": "b@example.com",
+                    "auth_verified": True,
+                },
+            )
+            self.assertTrue(alerter.configured())
+            secrets.delete("resend_api_key")
+            self.assertEqual(secrets.get("resend_api_key"), "")
+            alerter.shutdown()
+
+    def test_resend_auth_test_accepts_full_and_sending_only_keys(self):
+        class Response:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self):
+                return json.dumps(self.payload).encode()
+
+        with patch("eyenine.alerts.urllib.request.urlopen", return_value=Response({
+            "data": [{"status": "verified"}, {"status": "pending"}],
+        })):
+            success, detail = validate_resend_credentials("re_full")
+        self.assertTrue(success)
+        self.assertIn("1 verified domain", detail)
+
+        restricted = urllib.error.HTTPError(
+            "https://api.resend.com/domains",
+            401,
+            "restricted",
+            {},
+            io.BytesIO(json.dumps({
+                "name": "restricted_api_key",
+                "message": "This API key is restricted to only send emails.",
+            }).encode()),
+        )
+        with patch("eyenine.alerts.urllib.request.urlopen", side_effect=restricted):
+            success, detail = validate_resend_credentials("re_send")
+        self.assertTrue(success)
+        self.assertIn("sending-only", detail)
+
+        invalid = urllib.error.HTTPError(
+            "https://api.resend.com/domains",
+            403,
+            "invalid",
+            {},
+            io.BytesIO(json.dumps({
+                "name": "invalid_api_key", "message": "API key is invalid",
+            }).encode()),
+        )
+        with patch("eyenine.alerts.urllib.request.urlopen", side_effect=invalid):
+            success, detail = validate_resend_credentials("bad")
+        self.assertFalse(success)
+        self.assertEqual(detail, "API key is invalid")
 
 
 if __name__ == "__main__":

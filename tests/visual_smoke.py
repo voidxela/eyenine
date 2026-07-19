@@ -35,7 +35,7 @@ from eyenine.brand import load_brand_fonts
 from eyenine.database import Database
 from eyenine.main_window import MainWindow
 from eyenine.models import CheckResult, Endpoint, EndpointType, Status, StrategyConfig, StrategyKind
-from eyenine.pages import ExportRangeDialog, export_default_path
+from eyenine.pages import ExportRangeDialog, ResendAccountDialog, export_default_path
 from eyenine.styles import _cosmic_system_dark, apply_theme, capture_system_theme
 from eyenine.widgets import ElidedLabel
 from eyenine.wizard import EndpointWizard
@@ -231,14 +231,24 @@ def main() -> int:
         all_issues.extend(capture(app, window, "dashboard-light", (1180, 820)))
 
         window.show_endpoint(endpoints[0].id)
+        visible_buttons = {
+            button.text(): button for button in window.detail.findChildren(QPushButton)
+            if button.isVisible()
+        }
+        if visible_buttons["Duplicate"].x() >= visible_buttons["Edit"].x():
+            raise AssertionError("Duplicate must be positioned on the other side of Edit")
         all_issues.extend(capture(app, window, "endpoint-light", (980, 700)))
         all_issues.extend(capture(app, window, "endpoint-light", (1180, 820)))
         scroll_visible_page_to_bottom(app, window)
         all_issues.extend(capture(app, window, "endpoint-light-bottom", (980, 700)))
 
         window.show_settings()
-        if window.settings.theme.maximumWidth() > 520 or window.settings.email_from.maximumWidth() > 520:
+        if window.settings.theme.maximumWidth() > 520:
             raise AssertionError("Settings form controls must retain their maximum width")
+        if any(button.text() == "Save settings" for button in window.settings.findChildren(QPushButton)):
+            raise AssertionError("Settings must autosave without a main Save settings button")
+        if window.settings.account_action.text() != "Add account":
+            raise AssertionError("An unauthenticated Resend account must show Add account")
         if (
             window.settings.theme.focusPolicy() != Qt.StrongFocus
             or window.settings.retention.focusPolicy() != Qt.StrongFocus

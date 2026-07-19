@@ -4,7 +4,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QDateTime, QStandardPaths, Qt, Signal
+from PySide6.QtCore import QDateTime, QStandardPaths, Qt, QThread, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .alerts import SecretStore
+from .alerts import SecretStore, validate_resend_credentials
 from .database import Database
 from .exporter import export_history
 from .models import Endpoint, HistoryRecord, Status
@@ -513,6 +513,94 @@ class EndpointDetailPage(QWidget):
             QMessageBox.information(self, "Export complete", f"Exported {count:,} checks.")
 
 
+class ResendAuthThread(QThread):
+    completed = Signal(bool, str)
+
+    def __init__(self, api_key: str, parent=None):
+        super().__init__(parent)
+        self.api_key = api_key
+
+    def run(self) -> None:
+        self.completed.emit(*validate_resend_credentials(self.api_key))
+
+
+class ResendAccountDialog(QDialog):
+    def __init__(
+        self,
+        sender: str = "",
+        recipients: str = "",
+        api_key: str = "",
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle("Add Resend account")
+        self.setMinimumWidth(560)
+        self.auth_succeeded = False
+        self.verification_detail = ""
+        self._worker: ResendAuthThread | None = None
+        layout = QVBoxLayout(self)
+        note = _muted(
+            "EyeNine will authenticate with Resend before storing these account settings. "
+            "No email is sent during the test."
+        )
+        layout.addWidget(note)
+        form = QFormLayout()
+        self.email_from = QLineEdit(sender)
+        self.email_from.setPlaceholderText("EyeNine <alerts@yourdomain.com>")
+        self.email_to = QLineEdit(recipients)
+        self.email_to.setPlaceholderText("you@example.com, oncall@example.com")
+        self.api_key = QLineEdit(api_key)
+        self.api_key.setEchoMode(QLineEdit.Password)
+        self.api_key.setPlaceholderText("re_…")
+        form.addRow("From", self.email_from)
+        form.addRow("Recipients", self.email_to)
+        form.addRow("API key", self.api_key)
+        layout.addLayout(form)
+        self.test_status = QLabel("")
+        self.test_status.setWordWrap(True)
+        self.test_status.setProperty("muted", True)
+        layout.addWidget(self.test_status)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Cancel | QDialogButtonBox.Ok)
+        self.test_button = self.buttons.button(QDialogButtonBox.Ok)
+        self.test_button.setText("Test and add account")
+        self.test_button.setProperty("primary", True)
+        self.buttons.accepted.connect(self._start_test)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+
+    def _start_test(self) -> None:
+        if not self.email_from.text().strip() or not self.email_to.text().strip():
+            QMessageBox.warning(self, "Account details required", "Enter a sender and at least one recipient.")
+            return
+        if not self.api_key.text().strip():
+            QMessageBox.warning(self, "API key required", "Enter a Resend API key to authenticate.")
+            return
+        self.test_button.setEnabled(False)
+        self.buttons.button(QDialogButtonBox.Cancel).setEnabled(False)
+        self.test_status.setText("Authenticating with Resend…")
+        self._worker = ResendAuthThread(self.api_key.text().strip(), self)
+        self._worker.completed.connect(self._test_completed)
+        self._worker.start()
+
+    def _test_completed(self, success: bool, detail: str) -> None:
+        self.test_status.setText(detail)
+        if success:
+            if self._worker:
+                self._worker.wait()
+            self.auth_succeeded = True
+            self.verification_detail = detail
+            super().accept()
+            return
+        self.test_status.setStyleSheet(f"color: {colors(self)['down']};")
+        self.test_button.setEnabled(True)
+        self.buttons.button(QDialogButtonBox.Cancel).setEnabled(True)
+
+    def reject(self) -> None:
+        if self._worker and self._worker.isRunning():
+            return
+        super().reject()
+
+
 class SettingsPage(QWidget):
     theme_changed = Signal(str)
 
@@ -520,6 +608,7 @@ class SettingsPage(QWidget):
         super().__init__(parent)
         self.database = database
         self.secrets = secrets
+        self._loading = False
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         scroll, _, layout = page_shell()
@@ -547,7 +636,7 @@ class SettingsPage(QWidget):
         self.retention = ScrollSafeComboBox()
         for days in (30, 60, 90, 180, 365, 730, 1825, 3650):
             self.retention.addItem(f"{days:,} days", days)
-        self.retention.addItem("Unlimited", "unlimited")
+        self.retention.addItem("Forever", "unlimited")
         self.retention.setCurrentIndex(self.retention.findData(90))
         self.retention.setMaximumWidth(260)
         self.cleanup_now = QPushButton("Clean up now")
@@ -559,29 +648,21 @@ class SettingsPage(QWidget):
         layout.addWidget(storage)
 
         email = QGroupBox("Email alerts · Resend")
-        email_form = QFormLayout(email)
-        self.email_from = QLineEdit()
-        self.email_from.setMaximumWidth(520)
-        self.email_from.setPlaceholderText("EyeNine <alerts@yourdomain.com>")
-        self.email_to = QLineEdit()
-        self.email_to.setMaximumWidth(520)
-        self.email_to.setPlaceholderText("you@example.com, oncall@example.com")
-        self.api_key = QLineEdit()
-        self.api_key.setMaximumWidth(520)
-        self.api_key.setEchoMode(QLineEdit.Password)
-        self.api_key.setPlaceholderText("Leave blank to keep the current key")
-        email_note = QLabel("Resend requires a verified sender. The API key is stored in your OS credential vault when available.")
-        email_note.setWordWrap(True)
-        email_note.setProperty("muted", True)
+        email_layout = QVBoxLayout(email)
+        self.account_summary = QLabel()
+        self.account_summary.setWordWrap(True)
+        self.account_summary.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.account_summary.setProperty("muted", True)
+        self.account_action = QPushButton("Add account")
+        self.account_action.setMaximumWidth(180)
+        self.account_action.clicked.connect(self._account_action_requested)
         resend_link = QLabel('Resend is a hosted email delivery service. <a href="https://resend.com">Learn about Resend</a>.')
         resend_link.setOpenExternalLinks(True)
         resend_link.setWordWrap(True)
         resend_link.setProperty("muted", True)
-        email_form.addRow("From", self.email_from)
-        email_form.addRow("Recipients", self.email_to)
-        email_form.addRow("API key", self.api_key)
-        email_form.addRow(email_note)
-        email_form.addRow(resend_link)
+        email_layout.addWidget(self.account_summary)
+        email_layout.addWidget(self.account_action, 0, Qt.AlignLeft)
+        email_layout.addWidget(resend_link)
         layout.addWidget(email)
 
         data = QGroupBox("Export all data")
@@ -597,20 +678,16 @@ class SettingsPage(QWidget):
         data_layout.addWidget(json_button)
         layout.addWidget(data)
 
-        footer = QHBoxLayout()
-        footer.addStretch()
-        save = QPushButton("Save settings")
-        save.setProperty("primary", True)
-        save.clicked.connect(self.save)
-        footer.addWidget(save)
-        layout.addLayout(footer)
         layout.addStretch()
         self.load()
         self.theme.currentIndexChanged.connect(self._theme_selection_changed)
-        self.retention.currentIndexChanged.connect(self._sync_cleanup_controls)
+        self.cleanup_enabled.toggled.connect(self._storage_changed)
+        self.retention.currentIndexChanged.connect(self._retention_selection_changed)
         self._sync_cleanup_controls()
 
     def _theme_selection_changed(self) -> None:
+        if self._loading:
+            return
         preference = self.theme.currentData()
         if preference not in ("system", "light", "dark"):
             return
@@ -618,45 +695,117 @@ class SettingsPage(QWidget):
         self.theme_changed.emit(preference)
 
     def load(self) -> None:
-        preference = self.database.get_setting("theme", "system")
-        self.theme.setCurrentIndex(max(0, self.theme.findData(preference)))
-        cleanup = self.database.get_setting("cleanup", {"enabled": True, "days": 90})
-        self.cleanup_enabled.setChecked(bool(cleanup.get("enabled", True)))
-        days = cleanup.get("days", 90)
-        self._set_retention_days(int(days) if days else None)
-        email = self.database.get_setting("email", {})
-        self.email_from.setText(email.get("from", ""))
-        self.email_to.setText(email.get("to", ""))
+        self._loading = True
+        try:
+            preference = self.database.get_setting("theme", "system")
+            self.theme.setCurrentIndex(max(0, self.theme.findData(preference)))
+            cleanup = self.database.get_setting("cleanup", {"enabled": True, "days": 90})
+            self.cleanup_enabled.setChecked(bool(cleanup.get("enabled", True)))
+            days = cleanup.get("days", 90)
+            self._set_retention_days(int(days) if days else None)
+            self._sync_cleanup_controls()
+            self._refresh_resend_account()
+        finally:
+            self._loading = False
 
-    def save(self) -> None:
-        preference = self.theme.currentData()
-        retention_days = self._retention_days()
-        self.database.set_setting("theme", preference)
+    def _retention_selection_changed(self) -> None:
+        self._sync_cleanup_controls()
+        self._storage_changed()
+
+    def _storage_changed(self) -> None:
+        if self._loading:
+            return
         self.database.set_setting(
-            "cleanup", {"enabled": self.cleanup_enabled.isChecked(), "days": retention_days}
+            "cleanup",
+            {"enabled": self.cleanup_enabled.isChecked(), "days": self._retention_days()},
         )
-        self.database.set_setting("email", {"from": self.email_from.text().strip(), "to": self.email_to.text().strip()})
-        if self.api_key.text():
-            self.secrets.set("resend_api_key", self.api_key.text())
-            self.api_key.clear()
-        self.theme_changed.emit(preference)
-        QMessageBox.information(self, "Settings saved", "Your EyeNine settings have been updated.")
+
+    def _account_action_requested(self) -> None:
+        email = self.database.get_setting("email", {})
+        if self._resend_connected(email):
+            self._remove_resend_account()
+        else:
+            self._add_resend_account(email)
+
+    def _add_resend_account(self, email: dict) -> None:
+        dialog = ResendAccountDialog(
+            email.get("from", ""),
+            email.get("to", ""),
+            self.secrets.get("resend_api_key"),
+            self,
+        )
+        if dialog.exec() != QDialog.Accepted or not dialog.auth_succeeded:
+            return
+        self.secrets.set("resend_api_key", dialog.api_key.text().strip())
+        self.database.set_setting(
+            "email",
+            {
+                "from": dialog.email_from.text().strip(),
+                "to": dialog.email_to.text().strip(),
+                "auth_verified": True,
+                "verified_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "verification": dialog.verification_detail,
+            },
+        )
+        self._refresh_resend_account()
+
+    def _remove_resend_account(self) -> None:
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Remove Resend account?")
+        dialog.setText("EyeNine will remove the saved API key and email account details.")
+        dialog.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
+        dialog.setDefaultButton(QMessageBox.Cancel)
+        dialog.button(QMessageBox.Yes).setText("Remove account")
+        dialog.button(QMessageBox.Yes).setProperty("danger", True)
+        if dialog.exec() != QMessageBox.Yes:
+            return
+        self.secrets.delete("resend_api_key")
+        self.database.set_setting("email", {})
+        self._refresh_resend_account()
+
+    def _refresh_resend_account(self) -> None:
+        email = self.database.get_setting("email", {})
+        if self._resend_connected(email):
+            verification = email.get("verification", "Authenticated")
+            self.account_summary.setText(
+                f"{verification}\nFrom: {email['from']}\nRecipients: {email['to']}"
+            )
+            self.account_action.setText("Remove account")
+            self.account_action.setProperty("danger", True)
+        else:
+            message = "No Resend account connected."
+            if email.get("from") or self.secrets.get("resend_api_key"):
+                message += " Add the account again to authenticate the saved details."
+            self.account_summary.setText(message)
+            self.account_action.setText("Add account")
+            self.account_action.setProperty("danger", False)
+        self.account_action.style().unpolish(self.account_action)
+        self.account_action.style().polish(self.account_action)
+
+    def _resend_connected(self, email: dict | None = None) -> bool:
+        email = email if email is not None else self.database.get_setting("email", {})
+        return bool(
+            email.get("auth_verified")
+            and email.get("from")
+            and email.get("to")
+            and self.secrets.get("resend_api_key")
+        )
 
     def _cleanup(self) -> None:
         retention_days = self._retention_days()
         if retention_days is None:
-            QMessageBox.information(self, "Unlimited retention", "Choose a retention period before cleaning up history.")
+            QMessageBox.information(self, "Forever retention", "Choose a retention period before cleaning up history.")
             return
         removed = self.database.cleanup_history(retention_days)
         QMessageBox.information(self, "Cleanup complete", f"Removed {removed:,} old checks.")
 
     def _sync_cleanup_controls(self) -> None:
-        unlimited = self._retention_days() is None
-        if unlimited:
+        forever = self._retention_days() is None
+        if forever:
             self.cleanup_enabled.setChecked(False)
-        self.cleanup_enabled.setEnabled(not unlimited)
-        self.cleanup_now.setEnabled(not unlimited)
-        self.cleanup_now.setToolTip("Choose a retention period to clean up history." if unlimited else "")
+        self.cleanup_enabled.setEnabled(not forever)
+        self.cleanup_now.setEnabled(not forever)
+        self.cleanup_now.setToolTip("Choose a retention period to clean up history." if forever else "")
 
     def _retention_days(self) -> int | None:
         value = self.retention.currentData()

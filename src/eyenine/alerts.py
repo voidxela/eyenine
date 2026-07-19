@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -43,6 +44,61 @@ class SecretStore:
             except OSError:
                 pass
 
+    def delete(self, key: str) -> None:
+        try:
+            import keyring
+            try:
+                keyring.delete_password("EyeNine", key)
+            except keyring.errors.PasswordDeleteError:
+                pass
+            return
+        except Exception:
+            if not self.fallback_path.exists():
+                return
+            values = json.loads(self.fallback_path.read_text(encoding="utf-8"))
+            if key not in values:
+                return
+            del values[key]
+            if values:
+                self.fallback_path.write_text(json.dumps(values), encoding="utf-8")
+            else:
+                self.fallback_path.unlink(missing_ok=True)
+
+
+def validate_resend_credentials(api_key: str) -> tuple[bool, str]:
+    """Authenticate without sending mail.
+
+    Sending-only keys cannot list domains, but Resend identifies those keys with
+    the ``restricted_api_key`` response. That response still proves the key is
+    authentic and has exactly the permission EyeNine needs.
+    """
+    request = urllib.request.Request(
+        "https://api.resend.com/domains",
+        headers={
+            "Authorization": f"Bearer {api_key.strip()}",
+            "User-Agent": "EyeNine/0.2",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            payload = json.loads(response.read().decode("utf-8") or "{}")
+            domains = payload.get("data", [])
+            verified = sum(item.get("status") == "verified" for item in domains)
+            detail = f"Authenticated · {verified} verified domain{'s' if verified != 1 else ''}"
+            return True, detail
+    except urllib.error.HTTPError as exc:
+        try:
+            payload = json.loads(exc.read().decode("utf-8") or "{}")
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            payload = {}
+        error_name = payload.get("name") or payload.get("type")
+        if exc.code == 401 and error_name == "restricted_api_key":
+            return True, "Authenticated · sending-only API key"
+        message = payload.get("message") or f"Resend returned HTTP {exc.code}"
+        return False, str(message)
+    except Exception as exc:
+        return False, f"Could not reach Resend: {exc}"
+
 
 class ResendAlerter:
     API_URL = "https://api.resend.com/emails"
@@ -54,7 +110,12 @@ class ResendAlerter:
 
     def configured(self) -> bool:
         config = self.database.get_setting("email", {})
-        return bool(self.secrets.get("resend_api_key") and config.get("from") and config.get("to"))
+        return bool(
+            self.secrets.get("resend_api_key")
+            and config.get("from")
+            and config.get("to")
+            and config.get("auth_verified")
+        )
 
     def send_alert(self, endpoint: Endpoint, result: CheckResult) -> None:
         if self.configured():
