@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QDateTime, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDateTimeEdit,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -57,6 +60,87 @@ def page_shell() -> tuple[QScrollArea, QWidget, QVBoxLayout]:
     scroll.setWidget(content)
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
     return scroll, content, layout
+
+
+class ScrollSafeComboBox(QComboBox):
+    """Let a surrounding scroll area own the wheel instead of changing values."""
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
+class ScrollSafeSpinBox(QSpinBox):
+    """Let a surrounding scroll area own the wheel instead of changing values."""
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
+class ExportRangeDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Choose export range")
+        self.setMinimumWidth(480)
+        layout = QVBoxLayout(self)
+        note = _muted("Choose which checks to include in the exported file.")
+        layout.addWidget(note)
+        form = QFormLayout()
+        self.preset = QComboBox()
+        self.preset.addItem("Last 24 hours", "1d")
+        self.preset.addItem("Last 7 days", "7d")
+        self.preset.addItem("Last 30 days", "30d")
+        self.preset.addItem("Last 90 days", "90d")
+        self.preset.addItem("All history", "all")
+        self.preset.addItem("Custom range", "custom")
+        self.start = QDateTimeEdit()
+        self.start.setCalendarPopup(True)
+        self.start.setDisplayFormat("MMM d, yyyy  h:mm AP")
+        self.end = QDateTimeEdit()
+        self.end.setCalendarPopup(True)
+        self.end.setDisplayFormat("MMM d, yyyy  h:mm AP")
+        form.addRow("Range", self.preset)
+        form.addRow("From", self.start)
+        form.addRow("Through", self.end)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel | QDialogButtonBox.Save)
+        buttons.button(QDialogButtonBox.Save).setText("Continue")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.preset.currentIndexChanged.connect(self._sync_range)
+        self.preset.setCurrentIndex(self.preset.findData("30d"))
+        self._sync_range()
+
+    def _sync_range(self) -> None:
+        selection = self.preset.currentData()
+        custom = selection == "custom"
+        self.start.setEnabled(custom)
+        self.end.setEnabled(custom)
+        if selection not in ("all", "custom"):
+            days = int(str(selection).removesuffix("d"))
+            now = QDateTime.currentDateTime()
+            self.end.setDateTime(now)
+            self.start.setDateTime(now.addDays(-days))
+
+    def accept(self) -> None:
+        if self.preset.currentData() != "all" and self.start.dateTime() > self.end.dateTime():
+            QMessageBox.warning(self, "Invalid export range", "The start of the range must be before its end.")
+            return
+        super().accept()
+
+    def selected_range(self) -> tuple[str | None, str | None]:
+        if self.preset.currentData() == "all":
+            return None, None
+        since = datetime.fromtimestamp(self.start.dateTime().toSecsSinceEpoch(), UTC).isoformat(timespec="milliseconds")
+        until = datetime.fromtimestamp(self.end.dateTime().toSecsSinceEpoch(), UTC).isoformat(timespec="milliseconds")
+        return since, until
+
+
+def request_export_range(parent: QWidget) -> tuple[str | None, str | None] | None:
+    dialog = ExportRangeDialog(parent)
+    if dialog.exec() != QDialog.Accepted:
+        return None
+    return dialog.selected_range()
 
 
 class DashboardPage(QWidget):
@@ -364,12 +448,18 @@ class EndpointDetailPage(QWidget):
         self.layout.addStretch()
 
     def _export(self, endpoint: Endpoint, extension: str) -> None:
+        selected_range = request_export_range(self)
+        if selected_range is None:
+            return
         filename, _ = QFileDialog.getSaveFileName(
             self, "Export endpoint history", f"{endpoint.name.lower().replace(' ', '-')}-history.{extension}",
             "CSV files (*.csv)" if extension == "csv" else "JSON files (*.json)",
         )
         if filename:
-            count = export_history(self.database, filename, endpoint_id=endpoint.id)
+            since, until = selected_range
+            count = export_history(
+                self.database, filename, endpoint_id=endpoint.id, since=since, until=until
+            )
             QMessageBox.information(self, "Export complete", f"Exported {count:,} checks.")
 
 
@@ -393,7 +483,8 @@ class SettingsPage(QWidget):
 
         appearance = QGroupBox("Appearance")
         appearance_form = QFormLayout(appearance)
-        self.theme = QComboBox()
+        self.theme = ScrollSafeComboBox()
+        self.theme.setMaximumWidth(520)
         self.theme.addItem("Follow system", "system")
         self.theme.addItem("Light", "light")
         self.theme.addItem("Dark", "dark")
@@ -440,12 +531,12 @@ class SettingsPage(QWidget):
         data = QGroupBox("Export all data")
         data_layout = QHBoxLayout(data)
         note = _muted("Download every historical check in a portable format.")
+        note.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         csv_button = QPushButton("Export CSV")
         json_button = QPushButton("Export JSON")
         csv_button.clicked.connect(lambda: self._export("csv"))
         json_button.clicked.connect(lambda: self._export("json"))
-        data_layout.addWidget(note)
-        data_layout.addStretch()
+        data_layout.addWidget(note, 1)
         data_layout.addWidget(csv_button)
         data_layout.addWidget(json_button)
         layout.addWidget(data)
@@ -494,12 +585,16 @@ class SettingsPage(QWidget):
         QMessageBox.information(self, "Cleanup complete", f"Removed {removed:,} old checks.")
 
     def _export(self, extension: str) -> None:
+        selected_range = request_export_range(self)
+        if selected_range is None:
+            return
         filename, _ = QFileDialog.getSaveFileName(
             self, "Export all history", f"eyenine-history.{extension}",
             "CSV files (*.csv)" if extension == "csv" else "JSON files (*.json)",
         )
         if filename:
-            count = export_history(self.database, filename)
+            since, until = selected_range
+            count = export_history(self.database, filename, since=since, until=until)
             QMessageBox.information(self, "Export complete", f"Exported {count:,} checks.")
 
 

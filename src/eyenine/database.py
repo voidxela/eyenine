@@ -152,6 +152,7 @@ class Database:
         *,
         limit: int | None = 100,
         since: str | None = None,
+        until: str | None = None,
         ascending: bool = False,
     ) -> list[HistoryRecord]:
         clauses: list[str] = []
@@ -162,6 +163,9 @@ class Database:
         if since:
             clauses.append("checked_at >= ?")
             params.append(since)
+        if until:
+            clauses.append("checked_at <= ?")
+            params.append(until)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         order = "ASC" if ascending else "DESC"
         limit_sql = ""

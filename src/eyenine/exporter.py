@@ -10,9 +10,16 @@ from .database import Database
 EXPORT_COLUMNS = ["id", "endpoint_id", "endpoint_name", "target", "checked_at", "status", "response_ms", "message", "detail"]
 
 
-def export_history(database: Database, output: str | Path, *, endpoint_id: str | None = None) -> int:
+def export_history(
+    database: Database,
+    output: str | Path,
+    *,
+    endpoint_id: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
+) -> int:
     path = Path(output)
-    records = database.history(endpoint_id, limit=None, ascending=True)
+    records = database.history(endpoint_id, limit=None, since=since, until=until, ascending=True)
     endpoints = {endpoint.id: endpoint for endpoint in database.list_endpoints()}
     rows = []
     for record in records:
@@ -42,4 +49,3 @@ def export_history(database: Database, output: str | Path, *, endpoint_id: str |
     else:
         raise ValueError("Export filename must end with .csv or .json")
     return len(rows)
-
