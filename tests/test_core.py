@@ -69,6 +69,29 @@ class CoreTestCase(unittest.TestCase):
         self.db.delete_endpoint(endpoint.id)
         self.assertEqual(self.db.history(endpoint.id), [])
 
+    def test_bulk_history_is_bounded_per_endpoint_and_newest_first(self):
+        endpoints = [
+            self.make_endpoint(name="API one"),
+            self.make_endpoint(name="API two"),
+            self.make_endpoint(name="No history"),
+        ]
+        for endpoint in endpoints:
+            self.db.save_endpoint(endpoint)
+        start = datetime.now(UTC) - timedelta(minutes=10)
+        for endpoint in endpoints[:2]:
+            for index in range(5):
+                checked = (start + timedelta(minutes=index)).isoformat()
+                self.db.add_result(
+                    CheckResult(endpoint.id, checked, Status.UP, index, str(index), []),
+                    checked,
+                )
+        histories = self.db.history_by_endpoint(
+            [endpoint.id for endpoint in endpoints], limit_per_endpoint=3
+        )
+        self.assertEqual([record.message for record in histories[endpoints[0].id]], ["4", "3", "2"])
+        self.assertEqual([record.message for record in histories[endpoints[1].id]], ["4", "3", "2"])
+        self.assertEqual(histories[endpoints[2].id], [])
+
     def test_http_content_check_and_sla(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), HealthHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)

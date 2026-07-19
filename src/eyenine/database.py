@@ -189,6 +189,47 @@ class Database:
             for row in rows
         ]
 
+    def history_by_endpoint(
+        self, endpoint_ids: list[str], *, limit_per_endpoint: int = 50
+    ) -> dict[str, list[HistoryRecord]]:
+        """Load bounded histories for many endpoints without an N+1 query."""
+        result: dict[str, list[HistoryRecord]] = {
+            endpoint_id: [] for endpoint_id in endpoint_ids
+        }
+        if not endpoint_ids or limit_per_endpoint <= 0:
+            return result
+        # Stay comfortably below SQLite's common 999-variable limit. Windowed
+        # ranking keeps the amount of history materialized per endpoint bounded.
+        for offset in range(0, len(endpoint_ids), 500):
+            chunk = endpoint_ids[offset : offset + 500]
+            placeholders = ", ".join("?" for _ in chunk)
+            sql = f"""
+            SELECT * FROM (
+                SELECT h.*, ROW_NUMBER() OVER (
+                    PARTITION BY endpoint_id ORDER BY checked_at DESC, id DESC
+                ) AS endpoint_rank
+                FROM history h
+                WHERE endpoint_id IN ({placeholders})
+            ) ranked
+            WHERE endpoint_rank <= ?
+            ORDER BY endpoint_id, checked_at DESC, id DESC
+            """
+            with self.connect() as connection:
+                rows = connection.execute(sql, [*chunk, limit_per_endpoint]).fetchall()
+            for row in rows:
+                result[row["endpoint_id"]].append(
+                    HistoryRecord(
+                        id=row["id"],
+                        endpoint_id=row["endpoint_id"],
+                        checked_at=row["checked_at"],
+                        status=Status(row["status"]),
+                        response_ms=row["response_ms"],
+                        message=row["message"],
+                        detail=json.loads(row["detail_json"]),
+                    )
+                )
+        return result
+
     def latest_statuses(self) -> dict[str, HistoryRecord]:
         sql = """
         SELECT h.* FROM history h
