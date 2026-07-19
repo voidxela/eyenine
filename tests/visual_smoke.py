@@ -14,9 +14,18 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QPoint, QPointF, QStandardPaths, Qt, QTimer
+from PySide6.QtCore import (
+    QAbstractAnimation,
+    QCoreApplication,
+    QEvent,
+    QEventLoop,
+    QPoint,
+    QPointF,
+    QStandardPaths,
+    Qt,
+    QTimer,
+)
 from PySide6.QtGui import QWheelEvent
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -35,7 +44,6 @@ from eyenine.app import install_interactive_cursors
 from eyenine.brand import load_brand_fonts
 from eyenine.database import Database
 from eyenine.main_window import MainWindow
-from eyenine.matrix import MatrixRow
 from eyenine.models import CheckResult, Endpoint, EndpointType, Status, StrategyConfig, StrategyKind
 from eyenine.pages import ExportRangeDialog, SMTPConfigDialog, export_default_path
 from eyenine.styles import _cosmic_system_dark, apply_theme, capture_system_theme
@@ -180,6 +188,12 @@ def scroll_visible_page_to_top(app: QApplication, root: QWidget) -> None:
             app.processEvents()
 
 
+def advance_events(milliseconds: int) -> None:
+    loop = QEventLoop()
+    QTimer.singleShot(milliseconds, loop.quit)
+    loop.exec()
+
+
 def capture_wizard(app: QApplication, dark: bool = False) -> list[str]:
     issues: list[str] = []
     wizard = EndpointWizard()
@@ -233,54 +247,83 @@ def main() -> int:
         all_issues.extend(capture(app, window, "dashboard-light", (1180, 820)))
 
         window.dashboard.search.setText("url")
+        transition_samples: list[tuple[int, float]] = []
+        transition_sampler = QTimer()
+        transition_sampler.setInterval(8)
+        transition_sampler.timeout.connect(
+            lambda: transition_samples.append(
+                (
+                    window.dashboard.cards_layout.count(),
+                    window.dashboard._view_effect.opacity(),
+                )
+            )
+        )
+        transition_sampler.start()
         window.dashboard.view_switcher.matrix_button.click()
-        app.processEvents()
+        if window.dashboard._view_fade_out.state() != QAbstractAnimation.Running:
+            raise AssertionError("Switching views must start the fade transition")
         if database.get_setting("dashboard_view") != "matrix":
             raise AssertionError("The selected dashboard view must persist")
         if database.get_setting("dashboard_search") != "url" or window.dashboard.search.text() != "url":
             raise AssertionError("Switching views must preserve and persist the search query")
-        filtered_matrix_rows = [
-            window.dashboard.cards_layout.itemAt(index).widget()
-            for index in range(window.dashboard.cards_layout.count())
-            if isinstance(window.dashboard.cards_layout.itemAt(index).widget(), MatrixRow)
-        ]
+        advance_events(210)
+        filtered_matrix_rows = list(window.dashboard._matrix_rows.values())
         if len(filtered_matrix_rows) != 2:
             raise AssertionError("Matrix search must include the endpoint type")
+        if not 0.0 < window.dashboard._view_effect.opacity() < 1.0:
+            raise AssertionError("The replacement view must fade in from a transparent swap")
+        all_issues.extend(
+            capture(app, window, "matrix-transition-midpoint-light", (1180, 820))
+        )
+        advance_events(100)
+        transition_sampler.stop()
+        if (
+            any(count == 0 for count, _opacity in transition_samples)
+            or window.dashboard._view_effect.opacity() != 1.0
+            or window.dashboard._pending_view_mode is not None
+        ):
+            raise AssertionError("View transitions must retain content and finish without flicker")
+        if window.dashboard.view_switcher.standard_button.text() or window.dashboard.view_switcher.matrix_button.text():
+            raise AssertionError("View switching must use the custom list and matrix icons")
         window.dashboard.search.clear()
         app.processEvents()
-        matrix_rows = [
-            window.dashboard.cards_layout.itemAt(index).widget()
-            for index in range(window.dashboard.cards_layout.count())
-            if isinstance(window.dashboard.cards_layout.itemAt(index).widget(), MatrixRow)
-        ]
+        matrix_rows = list(window.dashboard._matrix_rows.values())
         if len(matrix_rows) != len(endpoints):
             raise AssertionError("Matrix view must display one aligned row per endpoint")
+        grid = window.dashboard.cards_layout.itemAt(0).widget()
+        if not grid.property("card") or not grid.property("matrixGrid"):
+            raise AssertionError("Matrix rows must be contained by a standard card")
         first_matrix_row = next(
             row for row in matrix_rows if row.property("endpointId") == endpoints[0].id
         )
         latest_record = database.history(endpoints[0].id, limit=1)[0]
-        if first_matrix_row.timeline.records[-1].id != latest_record.id:
+        if first_matrix_row.status_bars.records[-1].id != latest_record.id:
             raise AssertionError("The newest matrix check must appear at the right edge")
-        if not first_matrix_row.identity.accessibleName() or not first_matrix_row.timeline.accessibleName():
-            raise AssertionError("Matrix identity and timeline controls need accessible names")
-        first_matrix_row.timeline.setFocus()
-        app.processEvents()
-        newest_focus = first_matrix_row.timeline._focus_index
-        QTest.keyClick(first_matrix_row.timeline, Qt.Key_Left)
         if (
-            first_matrix_row.timeline._focus_index != newest_focus - 1
-            or endpoints[0].name not in first_matrix_row.timeline.accessibleDescription()
+            first_matrix_row.height() - first_matrix_row.status_bars.BLOCK_HEIGHT
+            != first_matrix_row.status_bars.BLOCK_GAP
         ):
-            raise AssertionError("Keyboard navigation must expose the same matrix details as hover")
-        down_index = next(
-            index
-            for index, record in enumerate(first_matrix_row.timeline._slots())
-            if record is not None and record.status == Status.DOWN
+            raise AssertionError("Matrix block spacing must be equal vertically and horizontally")
+        labels = [label.text() for label in grid.findChildren(QLabel)]
+        if any(
+            text in labels
+            for text in ("ENDPOINT", "RECENT CHECKS", endpoints[0].target, "Paused")
+        ):
+            raise AssertionError("Matrix rows must omit headers, URLs, icons, and status text")
+        if not first_matrix_row.accessibleName():
+            raise AssertionError("Each complete matrix row needs an accessible name")
+        first_matrix_row.setFocus()
+        app.processEvents()
+        if endpoints[0].target not in first_matrix_row.accessibleDescription():
+            raise AssertionError("Keyboard focus must expose the full endpoint details")
+        down_row = next(
+            row
+            for row in matrix_rows
+            if row.records and row.records[0].status == Status.DOWN
         )
-        tooltip, accessible = first_matrix_row.timeline._details(down_index)
-        if "Down" not in tooltip or "ms" not in tooltip or "expected response" not in accessible:
-            raise AssertionError("Matrix details must expose status, latency, and failure reason")
-        first_matrix_row.timeline.clearFocus()
+        if "expected response" not in down_row.accessibleDescription():
+            raise AssertionError("Row details must expose the latest failure reason")
+        first_matrix_row.clearFocus()
         app.processEvents()
         all_issues.extend(capture(app, window, "matrix-light", (980, 700)))
         all_issues.extend(capture(app, window, "matrix-light", (1180, 820)))
@@ -292,21 +335,15 @@ def main() -> int:
             matrix_checked,
         )
         window.dashboard.refresh_endpoint(endpoints[0].id)
-        matrix_after = {
-            item.property("endpointId"): item
-            for index in range(window.dashboard.cards_layout.count())
-            if isinstance(
-                (item := window.dashboard.cards_layout.itemAt(index).widget()), MatrixRow
-            )
-        }
+        matrix_after = window.dashboard._matrix_rows
         if matrix_before[endpoints[0].id] is not matrix_after[endpoints[0].id]:
             raise AssertionError("A live check must update its matrix row in place")
         if matrix_before[endpoints[1].id] is not matrix_after[endpoints[1].id]:
             raise AssertionError("A live check must not rebuild unrelated matrix rows")
-        if matrix_after[endpoints[0].id].timeline.records[-1].status != Status.DOWN:
+        if matrix_after[endpoints[0].id].status_bars.records[-1].status != Status.DOWN:
             raise AssertionError("A live matrix update must append the newest result")
         window.dashboard.view_switcher.standard_button.click()
-        app.processEvents()
+        advance_events(300)
 
         window.show_endpoint(endpoints[0].id)
         visible_buttons = {
@@ -577,11 +614,11 @@ def main() -> int:
         window.show_dashboard()
         all_issues.extend(capture(app, window, "dashboard-dark", (1180, 820)))
         window.dashboard.view_switcher.matrix_button.click()
-        app.processEvents()
+        advance_events(300)
         all_issues.extend(capture(app, window, "matrix-dark", (980, 700)))
         all_issues.extend(capture(app, window, "matrix-dark", (1180, 820)))
         window.dashboard.view_switcher.standard_button.click()
-        app.processEvents()
+        advance_events(300)
         window.show_endpoint(endpoints[0].id)
         all_issues.extend(capture(app, window, "endpoint-dark", (1180, 820)))
         scroll_visible_page_to_bottom(app, window)

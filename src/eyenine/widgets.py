@@ -133,8 +133,19 @@ class AnimatedStatusLabel(QLabel):
 
 
 class StatusBars(QWidget):
-    def __init__(self, records: list[HistoryRecord] | None = None, parent: QWidget | None = None):
+    BLOCK_HEIGHT = 22.0
+    BLOCK_GAP = 3.0
+    BLOCK_COUNT = 44
+
+    def __init__(
+        self,
+        records: list[HistoryRecord] | None = None,
+        parent: QWidget | None = None,
+        *,
+        compact: bool = False,
+    ):
         super().__init__(parent)
+        self.compact = compact
         self.records = list(reversed(records or []))
         self._previous_records: list[HistoryRecord] = []
         self._added_count = 0
@@ -144,8 +155,13 @@ class StatusBars(QWidget):
         self._animation.setStartValue(0.0)
         self._animation.setEndValue(1.0)
         self._animation.setEasingCurve(QEasingCurve.OutCubic)
-        self.setMinimumHeight(30)
-        self.setMaximumHeight(34)
+        if compact:
+            # 22px blocks in a 25px row create the same 3px vertical gap as
+            # the horizontal gap between blocks.
+            self.setFixedHeight(int(self.BLOCK_HEIGHT + self.BLOCK_GAP))
+        else:
+            self.setMinimumHeight(30)
+            self.setMaximumHeight(34)
         self.setToolTip("Recent checks · oldest to newest")
 
     def set_records(self, records: list[HistoryRecord], *, animate: bool = True) -> None:
@@ -178,10 +194,12 @@ class StatusBars(QWidget):
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setClipRect(self.rect())
         c = colors(self)
-        count = 44
-        gap = 3.0
+        count = self.BLOCK_COUNT
+        gap = self.BLOCK_GAP
         width = max(2.0, (self.width() - gap * (count - 1)) / count)
         step = width + gap
+        block_height = min(self.BLOCK_HEIGHT, max(2.0, self.height() - 2.0))
+        block_top = (self.height() - block_height) / 2.0
 
         def palette(records: list[HistoryRecord]) -> list[QColor]:
             shown = records[-count:]
@@ -192,7 +210,9 @@ class StatusBars(QWidget):
         def draw_bar(index: int, color: QColor, offset: float = 0.0) -> None:
             painter.setPen(Qt.NoPen)
             painter.setBrush(color)
-            painter.drawRoundedRect(QRectF(index * step + offset, 4, width, self.height() - 8), 2, 2)
+            painter.drawRoundedRect(
+                QRectF(index * step + offset, block_top, width, block_height), 2, 2
+            )
 
         if self._transition < 1.0 and self._added_count:
             distance = self._added_count * step

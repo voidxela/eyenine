@@ -4,7 +4,15 @@ import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QDateTime, QStandardPaths, Qt, QThread, Signal
+from PySide6.QtCore import (
+    QDateTime,
+    QEasingCurve,
+    QPropertyAnimation,
+    QStandardPaths,
+    Qt,
+    QThread,
+    Signal,
+)
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -15,6 +23,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
+    QGraphicsOpacityEffect,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -35,7 +44,7 @@ from PySide6.QtWidgets import (
 from .alerts import SecretStore, validate_smtp_connection
 from .database import Database
 from .exporter import export_history
-from .matrix import MatrixHeader, MatrixRow, ViewSwitcher
+from .matrix import MatrixGridCard, MatrixRow, ViewSwitcher
 from .models import Endpoint, HistoryRecord, Status
 from .widgets import (
     ClickableCard,
@@ -176,6 +185,8 @@ class DashboardPage(QWidget):
         self.database = database
         saved_view = self.database.get_setting("dashboard_view", "standard")
         self._view_mode = "matrix" if saved_view == "matrix" else "standard"
+        self._pending_view_mode: str | None = None
+        self._matrix_rows: dict[str, MatrixRow] = {}
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         scroll, _, self.content_layout = page_shell()
@@ -229,9 +240,28 @@ class DashboardPage(QWidget):
         self.cards_layout.setSpacing(12)
         self.content_layout.addWidget(self.cards_widget)
         self.content_layout.addStretch()
+        self._view_effect = QGraphicsOpacityEffect(self.cards_widget)
+        self._view_effect.setOpacity(1.0)
+        self.cards_widget.setGraphicsEffect(self._view_effect)
+        self._view_fade_out = QPropertyAnimation(
+            self._view_effect, b"opacity", self
+        )
+        self._view_fade_out.setDuration(110)
+        self._view_fade_out.setEndValue(0.0)
+        self._view_fade_out.setEasingCurve(QEasingCurve.OutCubic)
+        self._view_fade_out.finished.connect(self._finish_view_swap)
+        self._view_fade_in = QPropertyAnimation(
+            self._view_effect, b"opacity", self
+        )
+        self._view_fade_in.setDuration(150)
+        self._view_fade_in.setStartValue(0.0)
+        self._view_fade_in.setEndValue(1.0)
+        self._view_fade_in.setEasingCurve(QEasingCurve.InCubic)
+        self._view_fade_in.finished.connect(self._finish_view_transition)
 
     def refresh(self) -> None:
         clear_layout(self.cards_layout)
+        self._matrix_rows = {}
         endpoints = self.database.list_endpoints()
         latest = self.database.latest_statuses()
         search = self.search.text().strip().casefold()
@@ -253,20 +283,14 @@ class DashboardPage(QWidget):
             self.cards_layout.addWidget(empty)
             return
         if self._view_mode == "matrix":
-            self.cards_layout.setSpacing(0)
-            header = MatrixHeader()
-            self.cards_layout.addWidget(header)
+            self.cards_layout.setSpacing(12)
             histories = self.database.history_by_endpoint(
-                [endpoint.id for endpoint in visible], limit_per_endpoint=50
+                [endpoint.id for endpoint in visible], limit_per_endpoint=44
             )
-            for endpoint in visible:
-                row = MatrixRow(endpoint, histories.get(endpoint.id, []))
-                row.endpoint_selected.connect(self.endpoint_selected)
-                row.visible_count_changed.connect(header.set_visible_count)
-                self.cards_layout.addWidget(row)
-            first_row = self.cards_layout.itemAt(1).widget()
-            if isinstance(first_row, MatrixRow):
-                header.set_visible_count(first_row.timeline.visible_count)
+            grid = MatrixGridCard(visible, histories)
+            grid.endpoint_selected.connect(self.endpoint_selected)
+            self._matrix_rows = grid.rows
+            self.cards_layout.addWidget(grid)
             return
         self.cards_layout.setSpacing(12)
         for endpoint in visible:
@@ -282,17 +306,18 @@ class DashboardPage(QWidget):
         endpoints = self.database.list_endpoints()
         latest = self.database.latest_statuses()
         self._update_summary(endpoints, latest)
+        matrix_row = self._matrix_rows.get(endpoint_id)
+        if matrix_row:
+            matrix_row.update_data(
+                endpoint, self.database.history(endpoint.id, limit=44)
+            )
+            return
         for index in range(self.cards_layout.count()):
             item = self.cards_layout.itemAt(index).widget()
             if item and item.property("endpointId") == endpoint_id:
-                if isinstance(item, MatrixRow):
-                    item.update_data(
-                        endpoint, self.database.history(endpoint.id, limit=50)
-                    )
-                else:
-                    self._update_endpoint_card(
-                        item, endpoint, latest.get(endpoint_id)
-                    )
+                self._update_endpoint_card(
+                    item, endpoint, latest.get(endpoint_id)
+                )
                 return
 
     def _search_changed(self, text: str) -> None:
@@ -301,12 +326,30 @@ class DashboardPage(QWidget):
 
     def _set_view(self, mode: str) -> None:
         normalized = "matrix" if mode == "matrix" else "standard"
-        if normalized == self._view_mode:
+        if normalized == self._view_mode and self._pending_view_mode is None:
+            self.view_switcher.set_mode(normalized)
             return
-        self._view_mode = normalized
+        self._pending_view_mode = normalized
         self.view_switcher.set_mode(normalized)
+        self.view_switcher.setEnabled(False)
         self.database.set_setting("dashboard_view", normalized)
+        self._view_fade_in.stop()
+        self._view_fade_out.stop()
+        self._view_fade_out.setStartValue(self._view_effect.opacity())
+        self._view_fade_out.start()
+
+    def _finish_view_swap(self) -> None:
+        if self._pending_view_mode is None:
+            return
+        self._view_mode = self._pending_view_mode
         self.refresh()
+        self._view_effect.setOpacity(0.0)
+        self._view_fade_in.start()
+
+    def _finish_view_transition(self) -> None:
+        self._view_effect.setOpacity(1.0)
+        self._pending_view_mode = None
+        self.view_switcher.setEnabled(True)
 
     @staticmethod
     def _matches_search(endpoint: Endpoint, search: str) -> bool:
