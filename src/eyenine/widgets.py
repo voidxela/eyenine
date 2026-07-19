@@ -109,7 +109,7 @@ class AnimatedStatusLabel(QLabel):
         self._fade_out = QPropertyAnimation(self._effect, b"opacity", self)
         self._fade_in = QPropertyAnimation(self._effect, b"opacity", self)
         for animation in (self._fade_out, self._fade_in):
-            animation.setDuration(140)
+            animation.setDuration(400)
             animation.setEasingCurve(QEasingCurve.InOutCubic)
         self._fade_out.setStartValue(1.0)
         self._fade_out.setEndValue(0.0)

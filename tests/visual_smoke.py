@@ -393,7 +393,9 @@ def main() -> int:
         if window.global_status.text() != original_header:
             raise AssertionError("Rapid last-check updates must be debounced")
         fade_loop = QEventLoop()
-        QTimer.singleShot(650, fade_loop.quit)
+        if window.global_status._fade_out.duration() != 400:
+            raise AssertionError("The last-check fade must use the longer duration")
+        QTimer.singleShot(1200, fade_loop.quit)
         fade_loop.exec()
         if endpoints[1].name not in window.global_status.text():
             raise AssertionError("The debounced header must fade to the latest check")
