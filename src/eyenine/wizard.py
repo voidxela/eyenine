@@ -26,7 +26,9 @@ from .models import Endpoint, EndpointType, StrategyConfig, StrategyKind
 
 
 class EndpointWizard(QWizard):
-    def __init__(self, endpoint: Endpoint | None = None, parent=None):
+    def __init__(
+        self, endpoint: Endpoint | None = None, parent=None, *, email_configured: bool = False
+    ):
         super().__init__(parent)
         self.endpoint = endpoint
         self.setWindowTitle("Edit endpoint" if endpoint else "Add endpoint")
@@ -36,7 +38,7 @@ class EndpointWizard(QWizard):
         self.basics = BasicsPage(endpoint)
         self.strategies = StrategiesPage(endpoint)
         self.schedule = SchedulePage(endpoint)
-        self.alerts = AlertsPage(endpoint)
+        self.alerts = AlertsPage(endpoint, email_configured)
         self.review = ReviewPage(self)
         for page in (self.basics, self.strategies, self.schedule, self.alerts, self.review):
             self.addPage(page)
@@ -302,7 +304,7 @@ class SchedulePage(QWizardPage):
 
 
 class AlertsPage(QWizardPage):
-    def __init__(self, endpoint: Endpoint | None):
+    def __init__(self, endpoint: Endpoint | None, email_configured: bool):
         super().__init__()
         self.setTitle("Choose alerts")
         self.setSubTitle("Desktop alerts are on by default. Repeated failures are grouped into one incident.")
@@ -317,8 +319,11 @@ class AlertsPage(QWizardPage):
         self.failures.setSuffix(" consecutive failures")
         self.recovery = QCheckBox("Notify when the endpoint recovers")
         self.recovery.setChecked(endpoint.recovery_notifications if endpoint else True)
-        self.email = QCheckBox("Send email through the configured Resend account")
+        self.email = QCheckBox("Send email")
         self.email.setChecked(endpoint.email_enabled if endpoint else False)
+        self.email.toggled.connect(
+            lambda checked: self._warn_unconfigured_email() if checked and not email_configured else None
+        )
         form.addRow(self.desktop)
         form.addRow("Open an incident after", self.failures)
         form.addRow(self.recovery)
@@ -329,6 +334,13 @@ class AlertsPage(QWizardPage):
         hint.setWordWrap(True)
         layout.addWidget(hint)
         layout.addStretch()
+
+    def _warn_unconfigured_email(self) -> None:
+        QMessageBox.warning(
+            self,
+            "Email account not configured",
+            "Configure the Resend sender, recipients, and API key in Settings before email alerts can be delivered.",
+        )
 
 
 class ReviewPage(QWizardPage):

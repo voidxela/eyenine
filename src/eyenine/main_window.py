@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from .alerts import AlertCoordinator, ResendAlerter, SecretStore
 from .brand import app_icon, logo_pixmap, tray_icon
 from .database import Database
-from .models import CheckResult, Endpoint, Status
+from .models import CheckResult, Endpoint, Status, StrategyConfig
 from .monitor import Scheduler
 from .pages import DashboardPage, EndpointDetailPage, SettingsPage
 from .styles import apply_theme
@@ -159,6 +159,7 @@ class MainWindow(QMainWindow):
         self.detail.back_requested.connect(self.show_dashboard)
         self.detail.check_requested.connect(self.check_now)
         self.detail.edit_requested.connect(self.edit_endpoint)
+        self.detail.duplicate_requested.connect(self.duplicate_endpoint)
         self.detail.delete_requested.connect(self.delete_endpoint)
         self.settings.theme_changed.connect(self._set_theme)
 
@@ -228,7 +229,7 @@ class MainWindow(QMainWindow):
         self.open_window()
 
     def add_endpoint(self) -> None:
-        wizard = EndpointWizard(parent=self)
+        wizard = EndpointWizard(parent=self, email_configured=self.email_alerter.configured())
         if wizard.exec():
             endpoint = wizard.result_endpoint
             self.database.save_endpoint(endpoint)
@@ -240,11 +241,45 @@ class MainWindow(QMainWindow):
         endpoint = self.database.get_endpoint(endpoint_id)
         if not endpoint:
             return
-        wizard = EndpointWizard(endpoint, self)
+        wizard = EndpointWizard(
+            endpoint, self, email_configured=self.email_alerter.configured()
+        )
         if wizard.exec():
             self.database.save_endpoint(wizard.result_endpoint)
             self.detail.refresh()
             self.dashboard.refresh()
+
+    def duplicate_endpoint(self, endpoint_id: str) -> None:
+        endpoint = self.database.get_endpoint(endpoint_id)
+        if not endpoint:
+            return
+        duplicate = Endpoint(
+            name=f"{endpoint.name} copy",
+            endpoint_type=endpoint.endpoint_type,
+            target=endpoint.target,
+            strategies=[StrategyConfig.from_dict(item.to_dict()) for item in endpoint.strategies],
+            enabled=endpoint.enabled,
+            interval_seconds=endpoint.interval_seconds,
+            timeout_seconds=endpoint.timeout_seconds,
+            success_policy=endpoint.success_policy,
+            success_threshold=endpoint.success_threshold,
+            latency_warning_ms=endpoint.latency_warning_ms,
+            degraded_counts_as_up=endpoint.degraded_counts_as_up,
+            notifications_enabled=endpoint.notifications_enabled,
+            notify_after_failures=endpoint.notify_after_failures,
+            recovery_notifications=endpoint.recovery_notifications,
+            email_enabled=endpoint.email_enabled,
+        )
+        wizard = EndpointWizard(
+            duplicate, self, email_configured=self.email_alerter.configured()
+        )
+        wizard.setWindowTitle("Duplicate endpoint")
+        if wizard.exec():
+            created = wizard.result_endpoint
+            self.database.save_endpoint(created)
+            self.dashboard.refresh()
+            self.show_endpoint(created.id)
+            self.check_now(created.id)
 
     def delete_endpoint(self, endpoint_id: str) -> None:
         endpoint = self.database.get_endpoint(endpoint_id)

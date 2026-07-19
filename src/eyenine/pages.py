@@ -303,6 +303,7 @@ class EndpointDetailPage(QWidget):
     back_requested = Signal()
     check_requested = Signal(str)
     edit_requested = Signal(str)
+    duplicate_requested = Signal(str)
     delete_requested = Signal(str)
 
     def __init__(self, database: Database, parent=None):
@@ -333,10 +334,13 @@ class EndpointDetailPage(QWidget):
         top.addStretch()
         edit = QPushButton("Edit")
         edit.clicked.connect(lambda: self.edit_requested.emit(endpoint.id))
+        duplicate = QPushButton("Duplicate")
+        duplicate.clicked.connect(lambda: self.duplicate_requested.emit(endpoint.id))
         check = QPushButton("↻  Check now")
         check.setProperty("primary", True)
         check.clicked.connect(lambda: self.check_requested.emit(endpoint.id))
         top.addWidget(edit)
+        top.addWidget(duplicate)
         top.addWidget(check)
         self.layout.addLayout(top)
 

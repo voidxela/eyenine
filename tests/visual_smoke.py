@@ -16,7 +16,18 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
-from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton, QScrollArea, QSystemTrayIcon, QWizard, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDialog,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSystemTrayIcon,
+    QWizard,
+    QWidget,
+)
 
 from eyenine.alerts import SecretStore
 from eyenine.app import install_interactive_cursors
@@ -272,6 +283,34 @@ def main() -> int:
         all_issues.extend(capture(app, export_range, "export-range-light", (520, 300)))
         export_range.close()
 
+
+        before_ids = {item.id for item in database.list_endpoints()}
+
+        def accept_duplicate(wizard):
+            if wizard.basics.name.text() != f"{endpoints[0].name} copy":
+                raise AssertionError("Duplicate wizard must append the copy suffix")
+            if wizard.basics.target.text() != endpoints[0].target:
+                raise AssertionError("Duplicate wizard must prefill the endpoint settings")
+            wizard.result_endpoint = wizard.build_endpoint()
+            return QDialog.Accepted
+
+        with (
+            patch.object(EndpointWizard, "exec", new=accept_duplicate),
+            patch.object(window, "check_now"),
+        ):
+            window.duplicate_endpoint(endpoints[0].id)
+        created = [item for item in database.list_endpoints() if item.id not in before_ids]
+        if len(created) != 1 or created[0].name != f"{endpoints[0].name} copy":
+            raise AssertionError("Duplicate must create one independent endpoint")
+
+        email_wizard = EndpointWizard(email_configured=False)
+        with patch.object(QMessageBox, "warning") as warning:
+            email_wizard.alerts.email.setChecked(True)
+            if warning.call_count != 1:
+                raise AssertionError("Enabling email without an account must display a warning")
+        if email_wizard.alerts.email.text() != "Send email":
+            raise AssertionError("The wizard email option must use the concise label")
+        email_wizard.close()
         window.show_dashboard()
         cards_before = {
             window.dashboard.cards_layout.itemAt(index).widget().property("endpointId"):

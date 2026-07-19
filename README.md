@@ -7,7 +7,7 @@ EyeNine is a lightweight, local-first endpoint uptime and SLA monitor built with
 ## What is included
 
 - Dashboard with live state, 24-hour SLA rollups, response time, and status-page-style history bars
-- Endpoint detail view with 24-hour and 30-day SLA, latency trends, check history, configuration summary, and manual checks
+- Endpoint detail view with 24-hour and 30-day SLA, latency trends, check history, configuration summary, manual checks, and duplication for configuration variants
 - Guided endpoint wizard with plain-language defaults and advanced controls
 - HTTP, TCP, ICMP/ping, and DNS monitoring strategies
 - `all`, `any`, and numeric-threshold success policies for combined strategies
