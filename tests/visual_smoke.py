@@ -7,21 +7,27 @@ Run headlessly with:
 from __future__ import annotations
 
 import os
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton, QScrollArea, QWizard, QWidget
 
 from eyenine.alerts import SecretStore
 from eyenine.app import install_interactive_cursors
 from eyenine.brand import load_brand_fonts
 from eyenine.database import Database
-from eyenine.main_window import MainWindow
+from eyenine.main_window import (
+    MainWindow,
+    _activate_cosmic_tray_watcher,
+    system_tray_available,
+)
 from eyenine.models import CheckResult, Endpoint, EndpointType, Status, StrategyConfig, StrategyKind
 from eyenine.pages import ExportRangeDialog
 from eyenine.styles import _cosmic_system_dark, apply_theme, capture_system_theme
@@ -138,6 +144,18 @@ def find_clipped_text(root: QWidget) -> list[str]:
     return issues
 
 
+def capture_combo_popup(app: QApplication, combo: QComboBox, name: str) -> None:
+    combo.showPopup()
+    app.processEvents()
+    popup = combo.view().window()
+    pixmap = popup.grab()
+    path = OUTPUT / f"{name}.png"
+    pixmap.save(str(path))
+    print(f"{path.name}: {pixmap.width()}x{pixmap.height()} dropdown popup")
+    combo.hidePopup()
+    app.processEvents()
+
+
 def scroll_visible_page_to_bottom(app: QApplication, root: QWidget) -> None:
     for scroll in root.findChildren(QScrollArea):
         if scroll.isVisible():
@@ -170,6 +188,18 @@ def capture_wizard(app: QApplication, dark: bool = False) -> list[str]:
     return issues
 
 
+def capture_edit_wizard(app: QApplication, endpoint: Endpoint, dark: bool = False) -> list[str]:
+    wizard = EndpointWizard(endpoint)
+    wizard.resize(720, 600)
+    wizard.show()
+    app.processEvents()
+    if not wizard.button(QWizard.NextButton).isEnabled():
+        raise AssertionError("A populated endpoint must be immediately editable")
+    issues = capture(app, wizard, f"wizard-edit-basics{'-dark' if dark else ''}", (720, 600))
+    wizard.close()
+    return issues
+
+
 def main() -> int:
     OUTPUT.mkdir(exist_ok=True)
     app = QApplication([])
@@ -187,6 +217,26 @@ def main() -> int:
         window.setProperty("eyenineColors", colors)
         if window.dashboard.add_button.cursor().shape() != Qt.PointingHandCursor:
             raise AssertionError("Push buttons must use the pointing-hand cursor")
+        if not window._tray_available and window.tray.isVisible():
+            raise AssertionError("EyeNine must not register a tray icon without a tray host")
+        if sys.platform == "linux":
+            with patch("eyenine.main_window._dbus_call") as dbus_call:
+                _activate_cosmic_tray_watcher()
+                dbus_call.assert_called_once_with(
+                    "com.system76.CosmicStatusNotifierWatcher",
+                    "/CosmicStatusNotifierWatcher",
+                    "com.system76.CosmicStatusNotifierWatcher",
+                    "RegisterApplet",
+                    timeout_ms=1500,
+                )
+            with (
+                patch("eyenine.main_window._cosmic_desktop", return_value=True),
+                patch("eyenine.main_window._activate_cosmic_tray_watcher") as activate_watcher,
+                patch("eyenine.main_window._dbus_name_has_owner", return_value=True),
+            ):
+                if not system_tray_available():
+                    raise AssertionError("COSMIC's activated status notifier watcher must enable the tray")
+                activate_watcher.assert_called_once()
 
         window.show_dashboard()
         all_issues.extend(capture(app, window, "dashboard-light", (980, 700)))
@@ -201,26 +251,42 @@ def main() -> int:
         window.show_settings()
         if window.settings.theme.maximumWidth() > 520 or window.settings.email_from.maximumWidth() > 520:
             raise AssertionError("Settings form controls must retain their maximum width")
+        if (
+            window.settings.theme.focusPolicy() != Qt.StrongFocus
+            or window.settings.retention.focusPolicy() != Qt.StrongFocus
+        ):
+            raise AssertionError("Scrollable settings controls must not accept wheel focus")
         original_theme = window.settings.theme.currentIndex()
-        original_retention = window.settings.retention.value()
+        original_retention = window.settings.retention.currentIndex()
+        window.settings.theme.clearFocus()
+        window.settings.retention.clearFocus()
         wheel = QWheelEvent(
             QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, 120),
             Qt.NoButton, Qt.NoModifier, Qt.ScrollUpdate, False,
         )
         QApplication.sendEvent(window.settings.theme, wheel)
         QApplication.sendEvent(window.settings.retention, wheel)
-        if window.settings.theme.currentIndex() != original_theme or window.settings.retention.value() != original_retention:
+        if (
+            window.settings.theme.currentIndex() != original_theme
+            or window.settings.retention.currentIndex() != original_retention
+            or window.settings.theme.hasFocus()
+            or window.settings.retention.hasFocus()
+        ):
             raise AssertionError("Settings controls must not consume page-scrolling wheel events")
         all_issues.extend(capture(app, window, "settings-light", (980, 700)))
-        window.settings.retention.setValue(0)
+        unlimited_index = window.settings.retention.findData("unlimited")
+        if unlimited_index < 0:
+            raise AssertionError("Unlimited retention must be a discoverable dropdown option")
+        capture_combo_popup(app, window.settings.retention, "settings-retention-options-light")
+        window.settings.retention.setCurrentIndex(unlimited_index)
         if (
-            window.settings.retention.text() != "Unlimited"
+            window.settings.retention.currentText() != "Unlimited"
             or window.settings.cleanup_now.isEnabled()
             or window.settings.cleanup_enabled.isChecked()
         ):
             raise AssertionError("Unlimited retention must be selectable and disable manual cleanup")
         all_issues.extend(capture(app, window, "settings-unlimited-light", (980, 700)))
-        window.settings.retention.setValue(90)
+        window.settings.retention.setCurrentIndex(window.settings.retention.findData(90))
         scroll_visible_page_to_bottom(app, window)
         all_issues.extend(capture(app, window, "settings-light-bottom", (980, 700)))
 
@@ -264,6 +330,7 @@ def main() -> int:
                 os.environ["XDG_CONFIG_HOME"] = previous_config
 
         all_issues.extend(capture_wizard(app))
+        all_issues.extend(capture_edit_wizard(app, endpoints[0]))
 
         window.show_settings()
         window.settings.theme.setCurrentIndex(window.settings.theme.findData("dark"))
@@ -272,6 +339,7 @@ def main() -> int:
             raise AssertionError("Selecting Dark must apply the dark theme immediately")
         scroll_visible_page_to_top(app, window)
         all_issues.extend(capture(app, window, "settings-dark", (980, 700)))
+        capture_combo_popup(app, window.settings.retention, "settings-retention-options-dark")
         scroll_visible_page_to_bottom(app, window)
         all_issues.extend(capture(app, window, "settings-dark-bottom", (980, 700)))
         export_range = ExportRangeDialog(window)
@@ -284,6 +352,7 @@ def main() -> int:
         scroll_visible_page_to_bottom(app, window)
         all_issues.extend(capture(app, window, "endpoint-dark-bottom", (1180, 820)))
         all_issues.extend(capture_wizard(app, dark=True))
+        all_issues.extend(capture_edit_wizard(app, endpoints[0], dark=True))
 
         window.quit_application()
     print(f"TOTAL POSSIBLE CLIPPING ISSUES: {len(all_issues)}")
