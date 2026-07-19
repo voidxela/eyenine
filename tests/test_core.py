@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from eyenine.alerts import AlertCoordinator
 from eyenine.database import Database
@@ -21,7 +22,7 @@ from eyenine.models import (
     StrategyKind,
     StrategyResult,
 )
-from eyenine.monitor import check_endpoint
+from eyenine.monitor import RUNNERS, check_endpoint
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -122,6 +123,26 @@ class CoreTestCase(unittest.TestCase):
         self.assertEqual(export_history(self.db, csv_path), 1)
         self.assertEqual(json.loads(json_path.read_text())["checks"][0]["status"], "down")
         self.assertIn("connection refused", csv_path.read_text())
+
+    def test_export_respects_requested_date_range(self):
+        endpoint = self.make_endpoint()
+        self.db.save_endpoint(endpoint)
+        old = (datetime.now(UTC) - timedelta(days=60)).isoformat()
+        recent = (datetime.now(UTC) - timedelta(days=2)).isoformat()
+        self.db.add_result(CheckResult(endpoint.id, old, Status.UP, 1, "old", []), old)
+        self.db.add_result(CheckResult(endpoint.id, recent, Status.UP, 1, "recent", []), recent)
+        output = Path(self.temp.name) / "range.json"
+        since = (datetime.now(UTC) - timedelta(days=7)).isoformat()
+        self.assertEqual(export_history(self.db, output, since=since), 1)
+        self.assertEqual(json.loads(output.read_text())["checks"][0]["message"], "recent")
+
+    def test_slow_success_is_degraded_by_default(self):
+        endpoint = self.make_endpoint()
+        slow = StrategyResult(StrategyKind.HTTP, True, 1001, "HTTP 200")
+        with patch.dict(RUNNERS, {StrategyKind.HTTP: lambda _endpoint, _config: slow}):
+            result = check_endpoint(endpoint)
+        self.assertEqual(endpoint.latency_warning_ms, 1000)
+        self.assertEqual(result.status, Status.DEGRADED)
 
     def test_cleanup_and_transition_alerts(self):
         endpoint = self.make_endpoint(notify_after_failures=2, recovery_notifications=True)
