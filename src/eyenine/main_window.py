@@ -273,7 +273,7 @@ class MainWindow(QMainWindow):
         wizard = EndpointWizard(
             duplicate, self, email_configured=self.email_alerter.configured()
         )
-        wizard.setWindowTitle("Duplicate endpoint")
+        wizard.setWindowTitle("Copy endpoint")
         if wizard.exec():
             created = wizard.result_endpoint
             self.database.save_endpoint(created)

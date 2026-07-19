@@ -235,8 +235,8 @@ def main() -> int:
             button.text(): button for button in window.detail.findChildren(QPushButton)
             if button.isVisible()
         }
-        if visible_buttons["Duplicate"].x() >= visible_buttons["Edit"].x():
-            raise AssertionError("Duplicate must be positioned on the other side of Edit")
+        if visible_buttons["Copy"].x() >= visible_buttons["Edit"].x():
+            raise AssertionError("Copy must be positioned on the other side of Edit")
         all_issues.extend(capture(app, window, "endpoint-light", (980, 700)))
         all_issues.extend(capture(app, window, "endpoint-light", (1180, 820)))
         scroll_visible_page_to_bottom(app, window)
@@ -363,22 +363,22 @@ def main() -> int:
 
         before_ids = {item.id for item in database.list_endpoints()}
 
-        def accept_duplicate(wizard):
+        def accept_copy(wizard):
             if wizard.basics.name.text() != f"{endpoints[0].name} copy":
-                raise AssertionError("Duplicate wizard must append the copy suffix")
+                raise AssertionError("Copy wizard must append the copy suffix")
             if wizard.basics.target.text() != endpoints[0].target:
-                raise AssertionError("Duplicate wizard must prefill the endpoint settings")
+                raise AssertionError("Copy wizard must prefill the endpoint settings")
             wizard.result_endpoint = wizard.build_endpoint()
             return QDialog.Accepted
 
         with (
-            patch.object(EndpointWizard, "exec", new=accept_duplicate),
+            patch.object(EndpointWizard, "exec", new=accept_copy),
             patch.object(window, "check_now"),
         ):
             window.duplicate_endpoint(endpoints[0].id)
         created = [item for item in database.list_endpoints() if item.id not in before_ids]
         if len(created) != 1 or created[0].name != f"{endpoints[0].name} copy":
-            raise AssertionError("Duplicate must create one independent endpoint")
+            raise AssertionError("Copy must create one independent endpoint")
 
         email_wizard = EndpointWizard(email_configured=False)
         with patch.object(QMessageBox, "warning") as warning:
