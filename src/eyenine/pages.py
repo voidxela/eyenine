@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -65,12 +64,9 @@ def page_shell() -> tuple[QScrollArea, QWidget, QVBoxLayout]:
 class ScrollSafeComboBox(QComboBox):
     """Let a surrounding scroll area own the wheel instead of changing values."""
 
-    def wheelEvent(self, event) -> None:
-        event.ignore()
-
-
-class ScrollSafeSpinBox(QSpinBox):
-    """Let a surrounding scroll area own the wheel instead of changing values."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.StrongFocus)
 
     def wheelEvent(self, event) -> None:
         event.ignore()
@@ -516,11 +512,11 @@ class SettingsPage(QWidget):
         storage = QGroupBox("History and cleanup")
         storage_form = QFormLayout(storage)
         self.cleanup_enabled = QCheckBox("Automatically remove old checks")
-        self.retention = ScrollSafeSpinBox()
-        self.retention.setRange(0, 3650)
-        self.retention.setSuffix(" days")
-        self.retention.setSpecialValueText("Unlimited")
-        self.retention.setValue(90)
+        self.retention = ScrollSafeComboBox()
+        for days in (30, 60, 90, 180, 365, 730, 1825, 3650):
+            self.retention.addItem(f"{days:,} days", days)
+        self.retention.addItem("Unlimited", "unlimited")
+        self.retention.setCurrentIndex(self.retention.findData(90))
         self.retention.setMaximumWidth(260)
         self.cleanup_now = QPushButton("Clean up now")
         self.cleanup_now.setMaximumWidth(180)
@@ -579,7 +575,7 @@ class SettingsPage(QWidget):
         layout.addStretch()
         self.load()
         self.theme.currentIndexChanged.connect(self._theme_selection_changed)
-        self.retention.valueChanged.connect(self._sync_cleanup_controls)
+        self.retention.currentIndexChanged.connect(self._sync_cleanup_controls)
         self._sync_cleanup_controls()
 
     def _theme_selection_changed(self) -> None:
@@ -595,14 +591,14 @@ class SettingsPage(QWidget):
         cleanup = self.database.get_setting("cleanup", {"enabled": True, "days": 90})
         self.cleanup_enabled.setChecked(bool(cleanup.get("enabled", True)))
         days = cleanup.get("days", 90)
-        self.retention.setValue(int(days) if days else 0)
+        self._set_retention_days(int(days) if days else None)
         email = self.database.get_setting("email", {})
         self.email_from.setText(email.get("from", ""))
         self.email_to.setText(email.get("to", ""))
 
     def save(self) -> None:
         preference = self.theme.currentData()
-        retention_days = self.retention.value() or None
+        retention_days = self._retention_days()
         self.database.set_setting("theme", preference)
         self.database.set_setting(
             "cleanup", {"enabled": self.cleanup_enabled.isChecked(), "days": retention_days}
@@ -615,19 +611,32 @@ class SettingsPage(QWidget):
         QMessageBox.information(self, "Settings saved", "Your EyeNine settings have been updated.")
 
     def _cleanup(self) -> None:
-        if self.retention.value() == 0:
+        retention_days = self._retention_days()
+        if retention_days is None:
             QMessageBox.information(self, "Unlimited retention", "Choose a retention period before cleaning up history.")
             return
-        removed = self.database.cleanup_history(self.retention.value())
+        removed = self.database.cleanup_history(retention_days)
         QMessageBox.information(self, "Cleanup complete", f"Removed {removed:,} old checks.")
 
     def _sync_cleanup_controls(self) -> None:
-        unlimited = self.retention.value() == 0
+        unlimited = self._retention_days() is None
         if unlimited:
             self.cleanup_enabled.setChecked(False)
         self.cleanup_enabled.setEnabled(not unlimited)
         self.cleanup_now.setEnabled(not unlimited)
         self.cleanup_now.setToolTip("Choose a retention period to clean up history." if unlimited else "")
+
+    def _retention_days(self) -> int | None:
+        value = self.retention.currentData()
+        return None if value == "unlimited" else int(value)
+
+    def _set_retention_days(self, days: int | None) -> None:
+        value = "unlimited" if days is None else days
+        index = self.retention.findData(value)
+        if index < 0 and days is not None:
+            self.retention.insertItem(0, f"{days:,} days", days)
+            index = 0
+        self.retention.setCurrentIndex(max(0, index))
 
     def _export(self, extension: str) -> None:
         selected_range = request_export_range(self)
