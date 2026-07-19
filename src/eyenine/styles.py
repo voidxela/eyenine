@@ -192,9 +192,9 @@ def _palette(c: dict[str, Any]) -> QPalette:
 
 def _stylesheet(c: dict[str, Any]) -> str:
     asset_theme = "dark" if c["is_dark"] else "light"
-    caret = resource_path("ui", f"caret-down-{asset_theme}.svg").as_posix()
-    chevron_up = resource_path("ui", f"chevron-up-{asset_theme}.svg").as_posix()
-    chevron_down = resource_path("ui", f"chevron-down-{asset_theme}.svg").as_posix()
+    caret = resource_path("ui", f"caret-down-{asset_theme}.png").as_posix()
+    chevron_up = resource_path("ui", f"chevron-up-{asset_theme}.png").as_posix()
+    chevron_down = resource_path("ui", f"chevron-down-{asset_theme}.png").as_posix()
     return f"""
     * {{ font-family: Inter, "Segoe UI", "SF Pro Text", sans-serif; font-size: 14px; }}
     QMainWindow, QDialog, QWizard, QWidget#AppRoot {{ background: {c['bg']}; color: {c['text']}; }}
