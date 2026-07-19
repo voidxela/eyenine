@@ -27,6 +27,7 @@ from .models import CheckResult, Endpoint, Status, StrategyConfig
 from .monitor import Scheduler
 from .pages import DashboardPage, EndpointDetailPage, SettingsPage
 from .styles import apply_theme
+from .widgets import AnimatedStatusLabel
 from .wizard import EndpointWizard
 
 
@@ -88,6 +89,7 @@ class MainWindow(QMainWindow):
         self.resize(1180, 820)
         self._quitting = False
         self._hidden_notice_shown = False
+        self._pending_status_text = ""
 
         self.icon = app_icon()
         self.setWindowIcon(self.icon)
@@ -105,6 +107,10 @@ class MainWindow(QMainWindow):
         self.poll_timer.start(1000)
 
         self._build_ui()
+        self.status_update_timer = QTimer(self)
+        self.status_update_timer.setSingleShot(True)
+        self.status_update_timer.setInterval(250)
+        self.status_update_timer.timeout.connect(self._show_pending_status)
         self._apply_saved_theme()
         self._run_scheduled_cleanup()
         self.dashboard.refresh()
@@ -140,7 +146,7 @@ class MainWindow(QMainWindow):
         header_layout.addWidget(self.dashboard_nav)
         header_layout.addWidget(self.settings_nav)
         header_layout.addStretch()
-        self.global_status = QLabel("Monitoring active")
+        self.global_status = AnimatedStatusLabel("Monitoring active")
         self.global_status.setProperty("muted", True)
         header_layout.addWidget(self.global_status)
         root_layout.addWidget(header)
@@ -190,22 +196,16 @@ class MainWindow(QMainWindow):
             return
         self.scheduler.persist_result(result)
         self.alerts.handle(endpoint, result)
-        self.global_status.setText(f"Last check · {endpoint.name} · {result.status.value}")
+        self._pending_status_text = f"Last check · {endpoint.name} · {result.status.value}"
+        self.status_update_timer.start()
         if self.stack.currentWidget() is self.dashboard:
-            self._refresh_without_flicker(
-                self.dashboard, lambda: self.dashboard.refresh_endpoint(result.endpoint_id)
-            )
+            self.dashboard.refresh_endpoint(result.endpoint_id)
         if self.detail.endpoint_id == result.endpoint_id and self.stack.currentWidget() is self.detail:
-            self._refresh_without_flicker(self.detail, self.detail.refresh)
+            self.detail.refresh_live()
 
-    @staticmethod
-    def _refresh_without_flicker(widget: QWidget, refresh) -> None:
-        widget.setUpdatesEnabled(False)
-        try:
-            refresh()
-        finally:
-            widget.setUpdatesEnabled(True)
-            widget.update()
+    def _show_pending_status(self) -> None:
+        if self._pending_status_text:
+            self.global_status.fade_to(self._pending_status_text)
 
     def show_dashboard(self) -> None:
         self.stack.setCurrentWidget(self.dashboard)
@@ -303,7 +303,13 @@ class MainWindow(QMainWindow):
         if not endpoint:
             return
         started = self.scheduler.check_now(endpoint)
-        self.global_status.setText(f"Checking {endpoint.name}…" if started else f"{endpoint.name} is already being checked")
+        self.status_update_timer.stop()
+        self._pending_status_text = ""
+        self.global_status.fade_to(
+            f"Checking {endpoint.name}…"
+            if started
+            else f"{endpoint.name} is already being checked"
+        )
 
     def scheduler_check_all_later(self) -> None:
         QTimer.singleShot(0, self.scheduler.check_all)

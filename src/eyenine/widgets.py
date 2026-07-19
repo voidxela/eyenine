@@ -2,9 +2,17 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import Property, QEasingCurve, QPointF, QRectF, QSize, Qt, Signal, QPropertyAnimation
 from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QGraphicsOpacityEffect,
+    QHBoxLayout,
+    QLabel,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from .models import HistoryRecord, Status
 
@@ -90,67 +98,191 @@ class StatusBadge(QLabel):
         )
 
 
+class AnimatedStatusLabel(QLabel):
+    """A small fade transition for coalesced status messages."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None):
+        super().__init__(text, parent)
+        self._effect = QGraphicsOpacityEffect(self)
+        self._effect.setOpacity(1.0)
+        self.setGraphicsEffect(self._effect)
+        self._fade_out = QPropertyAnimation(self._effect, b"opacity", self)
+        self._fade_in = QPropertyAnimation(self._effect, b"opacity", self)
+        for animation in (self._fade_out, self._fade_in):
+            animation.setDuration(140)
+            animation.setEasingCurve(QEasingCurve.InOutCubic)
+        self._fade_out.setStartValue(1.0)
+        self._fade_out.setEndValue(0.0)
+        self._fade_in.setStartValue(0.0)
+        self._fade_in.setEndValue(1.0)
+        self._pending_text = text
+        self._fade_out.finished.connect(self._swap_text)
+
+    def fade_to(self, text: str) -> None:
+        if text == self.text() and self._fade_out.state() != QPropertyAnimation.Running:
+            return
+        self._pending_text = text
+        self._fade_in.stop()
+        self._fade_out.stop()
+        self._fade_out.setStartValue(self._effect.opacity())
+        self._fade_out.start()
+
+    def _swap_text(self) -> None:
+        QLabel.setText(self, self._pending_text)
+        self._fade_in.start()
+
+
 class StatusBars(QWidget):
     def __init__(self, records: list[HistoryRecord] | None = None, parent: QWidget | None = None):
         super().__init__(parent)
         self.records = list(reversed(records or []))
+        self._previous_records: list[HistoryRecord] = []
+        self._added_count = 0
+        self._transition = 1.0
+        self._animation = QPropertyAnimation(self, b"transition", self)
+        self._animation.setDuration(360)
+        self._animation.setStartValue(0.0)
+        self._animation.setEndValue(1.0)
+        self._animation.setEasingCurve(QEasingCurve.OutCubic)
         self.setMinimumHeight(30)
         self.setMaximumHeight(34)
         self.setToolTip("Recent checks · oldest to newest")
 
-    def set_records(self, records: list[HistoryRecord]) -> None:
-        self.records = list(reversed(records))
+    def set_records(self, records: list[HistoryRecord], *, animate: bool = True) -> None:
+        current = list(reversed(records))
+        added = _appended_count(self.records, current)
+        if not animate or not added:
+            self._animation.stop()
+            self.records = current
+            self._transition = 1.0
+            self.update()
+            return
+        self._previous_records = self.records
+        self.records = current
+        self._added_count = min(44, added)
+        self._animation.stop()
+        self.set_transition(0.0)
+        self._animation.start()
+
+    def get_transition(self) -> float:
+        return self._transition
+
+    def set_transition(self, value: float) -> None:
+        self._transition = value
         self.update()
+
+    transition = Property(float, get_transition, set_transition)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        painter.setClipRect(self.rect())
         c = colors(self)
         count = 44
         gap = 3.0
         width = max(2.0, (self.width() - gap * (count - 1)) / count)
-        shown = self.records[-count:]
-        missing = count - len(shown)
-        for index in range(count):
-            if index < missing:
-                color = QColor(c["border"])
-            else:
-                status = shown[index - missing].status
-                color = QColor(c.get(status.value, c["unknown"]))
+        step = width + gap
+
+        def palette(records: list[HistoryRecord]) -> list[QColor]:
+            shown = records[-count:]
+            result = [QColor(c["border"])] * (count - len(shown))
+            result.extend(QColor(c.get(item.status.value, c["unknown"])) for item in shown)
+            return result
+
+        def draw_bar(index: int, color: QColor, offset: float = 0.0) -> None:
             painter.setPen(Qt.NoPen)
             painter.setBrush(color)
-            painter.drawRoundedRect(QRectF(index * (width + gap), 4, width, self.height() - 8), 2, 2)
+            painter.drawRoundedRect(QRectF(index * step + offset, 4, width, self.height() - 8), 2, 2)
+
+        if self._transition < 1.0 and self._added_count:
+            distance = self._added_count * step
+            shift = distance * self._transition
+            for index, color in enumerate(palette(self._previous_records)):
+                draw_bar(index, color, -shift)
+            incoming = palette(self.records)[-self._added_count:]
+            first = count - self._added_count
+            for offset, color in enumerate(incoming):
+                draw_bar(first + offset, color, distance - shift)
+            return
+
+        for index, color in enumerate(palette(self.records)):
+            draw_bar(index, color)
 
 
 class LatencyChart(QWidget):
     def __init__(self, records: list[HistoryRecord] | None = None, parent: QWidget | None = None):
         super().__init__(parent)
         self.records = list(reversed(records or []))
+        self._previous_records: list[HistoryRecord] = []
+        self._added_count = 0
+        self._transition = 1.0
+        self._animation = QPropertyAnimation(self, b"transition", self)
+        self._animation.setDuration(360)
+        self._animation.setStartValue(0.0)
+        self._animation.setEndValue(1.0)
+        self._animation.setEasingCurve(QEasingCurve.OutCubic)
         self.setMinimumHeight(170)
 
-    def set_records(self, records: list[HistoryRecord]) -> None:
-        self.records = list(reversed(records))
+    def set_records(self, records: list[HistoryRecord], *, animate: bool = True) -> None:
+        current = list(reversed(records))
+        added = _appended_count(self.records, current)
+        if not animate or not added or len(self.records) < 2:
+            self._animation.stop()
+            self.records = current
+            self._transition = 1.0
+            self.update()
+            return
+        self._previous_records = self.records
+        self.records = current
+        self._added_count = min(80, added)
+        self._animation.stop()
+        self.set_transition(0.0)
+        self._animation.start()
+
+    def get_transition(self) -> float:
+        return self._transition
+
+    def set_transition(self, value: float) -> None:
+        self._transition = value
         self.update()
+
+    transition = Property(float, get_transition, set_transition)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        painter.setClipRect(self.rect())
         c = colors(self)
         chart = self.rect().adjusted(14, 12, -14, -20)
         painter.setPen(QPen(QColor(c["border"]), 1))
         for fraction in (0.0, 0.5, 1.0):
             y = chart.top() + chart.height() * fraction
             painter.drawLine(chart.left(), int(y), chart.right(), int(y))
-        values = [record.response_ms for record in self.records[-80:]]
+        shown = self.records[-80:]
+        values = [record.response_ms for record in shown]
         if len(values) < 2:
             painter.setPen(QColor(c["muted"]))
             painter.drawText(self.rect(), Qt.AlignCenter, "More data is needed to draw a trend")
             return
-        high = max(values) or 1
+        previous = self._previous_records[-80:]
+        previous_values = [record.response_ms for record in previous]
+        high = max(values + previous_values) or 1
         path = QPainterPath()
         points: list[QPointF] = []
-        for index, value in enumerate(values):
-            x = chart.left() + index / (len(values) - 1) * chart.width()
+        previous_indexes = {_record_key(record): index for index, record in enumerate(previous)}
+        step = chart.width() / max(1, len(shown) - 1)
+        for index, record in enumerate(shown):
+            value = record.response_ms
+            final_x = chart.left() + index / (len(shown) - 1) * chart.width()
+            previous_index = previous_indexes.get(_record_key(record))
+            if self._transition < 1.0 and previous_index is None:
+                incoming_index = max(0, index - (len(shown) - self._added_count))
+                start_x = chart.right() + (incoming_index + 1) * step
+            elif self._transition < 1.0 and len(previous) > 1:
+                start_x = chart.left() + previous_index / (len(previous) - 1) * chart.width()
+            else:
+                start_x = final_x
+            x = start_x + (final_x - start_x) * self._transition
             y = chart.bottom() - value / high * chart.height()
             points.append(QPointF(x, y))
         path.moveTo(points[0])
@@ -160,6 +292,22 @@ class LatencyChart(QWidget):
         painter.drawPath(path)
         painter.setPen(QColor(c["muted"]))
         painter.drawText(14, self.height() - 3, f"Peak {high:.0f} ms")
+
+
+def _record_key(record: HistoryRecord) -> tuple[int | None, str]:
+    return record.id, record.checked_at
+
+
+def _appended_count(previous: list[HistoryRecord], current: list[HistoryRecord]) -> int:
+    if not current:
+        return 0
+    if not previous:
+        return len(current)
+    previous_last = _record_key(previous[-1])
+    for index in range(len(current) - 1, -1, -1):
+        if _record_key(current[index]) == previous_last:
+            return len(current) - index - 1
+    return 0
 
 
 class StatCard(QFrame):

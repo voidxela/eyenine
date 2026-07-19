@@ -255,11 +255,9 @@ class DashboardPage(QWidget):
         latest = self.database.latest_statuses()
         self._update_summary(endpoints, latest)
         for index in range(self.cards_layout.count()):
-            old_card = self.cards_layout.itemAt(index).widget()
-            if old_card and old_card.property("endpointId") == endpoint_id:
-                new_card = self._endpoint_card(endpoint, latest.get(endpoint_id))
-                self.cards_layout.replaceWidget(old_card, new_card)
-                old_card.deleteLater()
+            card = self.cards_layout.itemAt(index).widget()
+            if card and card.property("endpointId") == endpoint_id:
+                self._update_endpoint_card(card, endpoint, latest.get(endpoint_id))
                 return
 
     def _update_summary(
@@ -299,15 +297,15 @@ class DashboardPage(QWidget):
         status = latest.status if latest else Status.UNKNOWN
         badge = StatusBadge(status)
         top.addLayout(name_box, 1)
-        if latest:
-            latency = QLabel(f"{latest.response_ms:.0f} ms")
-            latency.setProperty("muted", True)
-            latency.setProperty("technical", True)
-            top.addWidget(latency)
+        latency = QLabel(f"{latest.response_ms:.0f} ms" if latest else "")
+        latency.setProperty("muted", True)
+        latency.setProperty("technical", True)
+        top.addWidget(latency)
         top.addWidget(badge)
         layout.addLayout(top)
         history = self.database.history(endpoint.id, limit=44)
-        layout.addWidget(StatusBars(history))
+        status_bars = StatusBars(history)
+        layout.addWidget(status_bars)
         bottom = QHBoxLayout()
         sla, count = self.database.sla(endpoint.id, days=1)
         sla_text = f"24h SLA  {sla:.3f}%" if sla is not None else "24h SLA  —"
@@ -321,8 +319,25 @@ class DashboardPage(QWidget):
         bottom.addStretch()
         bottom.addWidget(checked)
         layout.addLayout(bottom)
+        card.status_badge = badge
+        card.latency_label = latency
+        card.status_bars = status_bars
+        card.sla_label = sla_label
+        card.checked_label = checked
         card.clicked.connect(lambda endpoint_id=endpoint.id: self.endpoint_selected.emit(endpoint_id))
         return card
+
+    def _update_endpoint_card(
+        self, card: ClickableCard, endpoint: Endpoint, latest: HistoryRecord | None
+    ) -> None:
+        card.status_badge.set_status(latest.status if latest else Status.UNKNOWN)
+        card.latency_label.setText(f"{latest.response_ms:.0f} ms" if latest else "")
+        card.status_bars.set_records(self.database.history(endpoint.id, limit=44))
+        sla, _ = self.database.sla(endpoint.id, days=1)
+        card.sla_label.setText(f"24h SLA  {sla:.3f}%" if sla is not None else "24h SLA  —")
+        card.checked_label.setText(
+            f"Last check  {format_time(latest.checked_at) if latest else 'Never'}"
+        )
 
 
 class EndpointDetailPage(QWidget):
@@ -336,6 +351,11 @@ class EndpointDetailPage(QWidget):
         super().__init__(parent)
         self.database = database
         self.endpoint_id: str | None = None
+        self.status_badge: StatusBadge | None = None
+        self.stat_cards: tuple[StatCard, ...] = ()
+        self.health_bars: StatusBars | None = None
+        self.latency_chart: LatencyChart | None = None
+        self.history_table: QTableWidget | None = None
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         scroll, _, self.layout = page_shell()
@@ -358,15 +378,15 @@ class EndpointDetailPage(QWidget):
         back.clicked.connect(self.back_requested)
         top.addWidget(back)
         top.addStretch()
-        edit = QPushButton("Edit")
-        edit.clicked.connect(lambda: self.edit_requested.emit(endpoint.id))
         duplicate = QPushButton("Duplicate")
         duplicate.clicked.connect(lambda: self.duplicate_requested.emit(endpoint.id))
+        edit = QPushButton("Edit")
+        edit.clicked.connect(lambda: self.edit_requested.emit(endpoint.id))
         check = QPushButton("↻  Check now")
         check.setProperty("primary", True)
         check.clicked.connect(lambda: self.check_requested.emit(endpoint.id))
-        top.addWidget(edit)
         top.addWidget(duplicate)
+        top.addWidget(edit)
         top.addWidget(check)
         self.layout.addLayout(top)
 
@@ -381,7 +401,8 @@ class EndpointDetailPage(QWidget):
         heading.addWidget(title)
         heading.addWidget(target)
         heading_row.addLayout(heading, 1)
-        heading_row.addWidget(StatusBadge(latest.status if latest else Status.UNKNOWN))
+        self.status_badge = StatusBadge(latest.status if latest else Status.UNKNOWN)
+        heading_row.addWidget(self.status_badge)
         self.layout.addLayout(heading_row)
 
         stats = QHBoxLayout()
@@ -396,6 +417,7 @@ class EndpointDetailPage(QWidget):
         )
         for card in cards:
             stats.addWidget(card)
+        self.stat_cards = cards
         self.layout.addLayout(stats)
 
         health = QFrame()
@@ -405,7 +427,8 @@ class EndpointDetailPage(QWidget):
         health_title = QLabel("Recent health")
         health_title.setProperty("subheading", True)
         health_layout.addWidget(health_title)
-        health_layout.addWidget(StatusBars(records[:80]))
+        self.health_bars = StatusBars(records[:80])
+        health_layout.addWidget(self.health_bars)
         self.layout.addWidget(health)
 
         trend = QFrame()
@@ -415,7 +438,8 @@ class EndpointDetailPage(QWidget):
         trend_title = QLabel("Response time trend")
         trend_title.setProperty("subheading", True)
         trend_layout.addWidget(trend_title)
-        trend_layout.addWidget(LatencyChart(records[:120]))
+        self.latency_chart = LatencyChart(records[:120])
+        trend_layout.addWidget(self.latency_chart)
         self.layout.addWidget(trend)
 
         strategy_card = QFrame()
@@ -466,15 +490,10 @@ class EndpointDetailPage(QWidget):
         table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
         table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
-        for row, record in enumerate(records[:100]):
-            table.setItem(row, 0, QTableWidgetItem(format_time(record.checked_at)))
-            status_item = QTableWidgetItem(record.status.value.upper())
-            status_item.setForeground(QColor(colors(self).get(record.status.value, colors(self)["unknown"])))
-            table.setItem(row, 1, status_item)
-            table.setItem(row, 2, QTableWidgetItem(f"{record.response_ms:.1f} ms"))
-            table.setItem(row, 3, QTableWidgetItem(record.message))
+        self._fill_history_table(table, records)
         table.setMinimumHeight(min(460, 80 + max(1, min(10, len(records))) * 34))
         history_layout.addWidget(table)
+        self.history_table = table
         self.layout.addWidget(history_card)
 
         danger = QFrame()
@@ -494,6 +513,57 @@ class EndpointDetailPage(QWidget):
         danger_layout.addWidget(delete)
         self.layout.addWidget(danger)
         self.layout.addStretch()
+
+    def refresh_live(self) -> None:
+        """Update check-driven content in place so charts can transition smoothly."""
+        endpoint = self.database.get_endpoint(self.endpoint_id or "")
+        if not endpoint or not self.status_badge or not self.stat_cards:
+            return
+        records = self.database.history(endpoint.id, limit=500)
+        latest = records[0] if records else None
+        self.status_badge.set_status(latest.status if latest else Status.UNKNOWN)
+        sla1, checks1 = self.database.sla(endpoint.id, days=1)
+        sla30, checks30 = self.database.sla(endpoint.id, days=30)
+        average = sum(item.response_ms for item in records) / len(records) if records else None
+        values = (
+            (f"{sla1:.4f}%" if sla1 is not None else "—", f"{checks1} checks"),
+            (f"{sla30:.4f}%" if sla30 is not None else "—", f"{checks30} checks"),
+            (f"{average:.0f} ms" if average is not None else "—", "Last 500 checks"),
+            (
+                format_short_time(latest.checked_at) if latest else "Never",
+                latest.message if latest else "Waiting for first check",
+            ),
+        )
+        for card, (value, note) in zip(self.stat_cards, values):
+            card.value_label.setText(value)
+            card.note_label.setText(note)
+        if self.health_bars:
+            self.health_bars.set_records(records[:80])
+        if self.latency_chart:
+            self.latency_chart.set_records(records[:120])
+        if self.history_table:
+            self.history_table.setUpdatesEnabled(False)
+            try:
+                self._fill_history_table(self.history_table, records)
+                self.history_table.setMinimumHeight(
+                    min(460, 80 + max(1, min(10, len(records))) * 34)
+                )
+            finally:
+                self.history_table.setUpdatesEnabled(True)
+                self.history_table.update()
+
+    def _fill_history_table(
+        self, table: QTableWidget, records: list[HistoryRecord]
+    ) -> None:
+        table.setRowCount(min(100, len(records)))
+        palette = colors(self)
+        for row, record in enumerate(records[:100]):
+            table.setItem(row, 0, QTableWidgetItem(format_time(record.checked_at)))
+            status_item = QTableWidgetItem(record.status.value.upper())
+            status_item.setForeground(QColor(palette.get(record.status.value, palette["unknown"])))
+            table.setItem(row, 1, status_item)
+            table.setItem(row, 2, QTableWidgetItem(f"{record.response_ms:.1f} ms"))
+            table.setItem(row, 3, QTableWidgetItem(record.message))
 
     def _export(self, endpoint: Endpoint, extension: str) -> None:
         selected_range = request_export_range(self)

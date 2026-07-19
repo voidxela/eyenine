@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QStandardPaths, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QPoint, QPointF, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -272,19 +272,45 @@ def main() -> int:
         ):
             raise AssertionError("Settings controls must not consume page-scrolling wheel events")
         all_issues.extend(capture(app, window, "settings-light", (980, 700)))
-        unlimited_index = window.settings.retention.findData("unlimited")
-        if unlimited_index < 0:
-            raise AssertionError("Unlimited retention must be a discoverable dropdown option")
+        forever_index = window.settings.retention.findData("unlimited")
+        if forever_index < 0:
+            raise AssertionError("Forever retention must be a discoverable dropdown option")
         capture_combo_popup(app, window.settings.retention, "settings-retention-options-light")
-        window.settings.retention.setCurrentIndex(unlimited_index)
+        window.settings.retention.setCurrentIndex(forever_index)
         if (
-            window.settings.retention.currentText() != "Unlimited"
+            window.settings.retention.currentText() != "Forever"
             or window.settings.cleanup_now.isEnabled()
             or window.settings.cleanup_enabled.isChecked()
         ):
-            raise AssertionError("Unlimited retention must be selectable and disable manual cleanup")
-        all_issues.extend(capture(app, window, "settings-unlimited-light", (980, 700)))
+            raise AssertionError("Forever retention must be selectable and disable manual cleanup")
+        cleanup = database.get_setting("cleanup")
+        if cleanup != {"enabled": False, "days": None}:
+            raise AssertionError("Retention updates must save automatically")
+        all_issues.extend(capture(app, window, "settings-forever-light", (980, 700)))
         window.settings.retention.setCurrentIndex(window.settings.retention.findData(90))
+        window.settings.cleanup_enabled.setChecked(True)
+        if database.get_setting("cleanup") != {"enabled": True, "days": 90}:
+            raise AssertionError("Cleanup enablement must save automatically")
+
+        def accept_resend(dialog):
+            dialog.email_from.setText("EyeNine <alerts@example.com>")
+            dialog.email_to.setText("oncall@example.com")
+            dialog.api_key.setText("re_visual_test")
+            dialog.auth_succeeded = True
+            dialog.verification_detail = "Authenticated · 1 verified domain"
+            return QDialog.Accepted
+
+        with patch.object(ResendAccountDialog, "exec", return_value=QDialog.Accepted):
+            window.settings.account_action.click()
+        if database.get_setting("email", {}).get("auth_verified"):
+            raise AssertionError("Resend settings must not save before authentication succeeds")
+        with patch.object(ResendAccountDialog, "exec", new=accept_resend):
+            window.settings.account_action.click()
+        saved_email = database.get_setting("email")
+        if not saved_email.get("auth_verified") or window.settings.account_action.text() != "Remove account":
+            raise AssertionError("Only an authenticated Resend account may be saved and displayed")
+        if "alerts@example.com" not in window.settings.account_summary.text():
+            raise AssertionError("Connected Resend account details must be static and visible")
         scroll_visible_page_to_bottom(app, window)
         all_issues.extend(capture(app, window, "settings-light-bottom", (980, 700)))
 
@@ -347,6 +373,55 @@ def main() -> int:
         }
         if cards_before[endpoints[1].id] is not cards_after[endpoints[1].id]:
             raise AssertionError("A check update must not rebuild unrelated dashboard cards")
+        if cards_before[endpoints[0].id] is not cards_after[endpoints[0].id]:
+            raise AssertionError("A check update must update its dashboard card in place")
+
+        original_header = window.global_status.text()
+        first_result = CheckResult(
+            endpoints[0].id, datetime.now(UTC).isoformat(), Status.UP, 50, "first", []
+        )
+        final_result = CheckResult(
+            endpoints[1].id, datetime.now(UTC).isoformat(), Status.DOWN, 50, "final", []
+        )
+        with (
+            patch.object(window.scheduler, "persist_result"),
+            patch.object(window.alerts, "handle"),
+            patch.object(window.dashboard, "refresh_endpoint"),
+        ):
+            window._check_completed(first_result)
+            window._check_completed(final_result)
+        if window.global_status.text() != original_header:
+            raise AssertionError("Rapid last-check updates must be debounced")
+        fade_loop = QEventLoop()
+        QTimer.singleShot(650, fade_loop.quit)
+        fade_loop.exec()
+        if endpoints[1].name not in window.global_status.text():
+            raise AssertionError("The debounced header must fade to the latest check")
+
+        new_checked = (datetime.now(UTC) + timedelta(seconds=1)).isoformat(timespec="milliseconds")
+        database.add_result(
+            CheckResult(endpoints[0].id, new_checked, Status.UP, 73, "HTTP 200", []),
+            new_checked,
+        )
+        window.dashboard.refresh_endpoint(endpoints[0].id)
+        if cards_after[endpoints[0].id].status_bars.transition >= 1:
+            raise AssertionError("New health blocks must start a slide transition")
+
+        window.show_endpoint(endpoints[0].id)
+        later_checked = (datetime.now(UTC) + timedelta(seconds=2)).isoformat(timespec="milliseconds")
+        database.add_result(
+            CheckResult(endpoints[0].id, later_checked, Status.UP, 91, "HTTP 200", []),
+            later_checked,
+        )
+        window.detail.refresh_live()
+        if window.detail.health_bars.transition >= 1 or window.detail.latency_chart.transition >= 1:
+            raise AssertionError("Health blocks and latency trend must animate together")
+        window.detail.health_bars._animation.stop()
+        window.detail.latency_chart._animation.stop()
+        window.detail.health_bars.set_transition(0.45)
+        window.detail.latency_chart.set_transition(0.45)
+        scroll_visible_page_to_top(app, window)
+        all_issues.extend(capture(app, window, "endpoint-slide-midpoint-light", (1180, 820)))
 
         cosmic_config = Path(directory) / "cosmic" / "com.system76.CosmicTheme.Mode" / "v1"
         cosmic_config.mkdir(parents=True)
