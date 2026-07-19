@@ -494,24 +494,30 @@ class SettingsPage(QWidget):
         storage = QGroupBox("History and cleanup")
         storage_form = QFormLayout(storage)
         self.cleanup_enabled = QCheckBox("Automatically remove old checks")
-        self.retention = QSpinBox()
-        self.retention.setRange(1, 3650)
+        self.retention = ScrollSafeSpinBox()
+        self.retention.setRange(0, 3650)
         self.retention.setSuffix(" days")
+        self.retention.setSpecialValueText("Unlimited")
         self.retention.setValue(90)
-        cleanup_now = QPushButton("Clean up now")
-        cleanup_now.clicked.connect(self._cleanup)
+        self.retention.setMaximumWidth(260)
+        self.cleanup_now = QPushButton("Clean up now")
+        self.cleanup_now.setMaximumWidth(180)
+        self.cleanup_now.clicked.connect(self._cleanup)
         storage_form.addRow(self.cleanup_enabled)
         storage_form.addRow("Keep history for", self.retention)
-        storage_form.addRow("", cleanup_now)
+        storage_form.addRow("", self.cleanup_now)
         layout.addWidget(storage)
 
         email = QGroupBox("Email alerts · Resend")
         email_form = QFormLayout(email)
         self.email_from = QLineEdit()
+        self.email_from.setMaximumWidth(520)
         self.email_from.setPlaceholderText("EyeNine <alerts@yourdomain.com>")
         self.email_to = QLineEdit()
+        self.email_to.setMaximumWidth(520)
         self.email_to.setPlaceholderText("you@example.com, oncall@example.com")
         self.api_key = QLineEdit()
+        self.api_key.setMaximumWidth(520)
         self.api_key.setEchoMode(QLineEdit.Password)
         self.api_key.setPlaceholderText("Leave blank to keep the current key")
         email_note = QLabel("Resend requires a verified sender. The API key is stored in your OS credential vault when available.")
@@ -551,6 +557,8 @@ class SettingsPage(QWidget):
         layout.addStretch()
         self.load()
         self.theme.currentIndexChanged.connect(self._theme_selection_changed)
+        self.retention.valueChanged.connect(self._sync_cleanup_controls)
+        self._sync_cleanup_controls()
 
     def _theme_selection_changed(self) -> None:
         preference = self.theme.currentData()
@@ -564,15 +572,19 @@ class SettingsPage(QWidget):
         self.theme.setCurrentIndex(max(0, self.theme.findData(preference)))
         cleanup = self.database.get_setting("cleanup", {"enabled": True, "days": 90})
         self.cleanup_enabled.setChecked(bool(cleanup.get("enabled", True)))
-        self.retention.setValue(int(cleanup.get("days", 90)))
+        days = cleanup.get("days", 90)
+        self.retention.setValue(int(days) if days else 0)
         email = self.database.get_setting("email", {})
         self.email_from.setText(email.get("from", ""))
         self.email_to.setText(email.get("to", ""))
 
     def save(self) -> None:
         preference = self.theme.currentData()
+        retention_days = self.retention.value() or None
         self.database.set_setting("theme", preference)
-        self.database.set_setting("cleanup", {"enabled": self.cleanup_enabled.isChecked(), "days": self.retention.value()})
+        self.database.set_setting(
+            "cleanup", {"enabled": self.cleanup_enabled.isChecked(), "days": retention_days}
+        )
         self.database.set_setting("email", {"from": self.email_from.text().strip(), "to": self.email_to.text().strip()})
         if self.api_key.text():
             self.secrets.set("resend_api_key", self.api_key.text())
@@ -581,8 +593,19 @@ class SettingsPage(QWidget):
         QMessageBox.information(self, "Settings saved", "Your EyeNine settings have been updated.")
 
     def _cleanup(self) -> None:
+        if self.retention.value() == 0:
+            QMessageBox.information(self, "Unlimited retention", "Choose a retention period before cleaning up history.")
+            return
         removed = self.database.cleanup_history(self.retention.value())
         QMessageBox.information(self, "Cleanup complete", f"Removed {removed:,} old checks.")
+
+    def _sync_cleanup_controls(self) -> None:
+        unlimited = self.retention.value() == 0
+        if unlimited:
+            self.cleanup_enabled.setChecked(False)
+        self.cleanup_enabled.setEnabled(not unlimited)
+        self.cleanup_now.setEnabled(not unlimited)
+        self.cleanup_now.setToolTip("Choose a retention period to clean up history." if unlimited else "")
 
     def _export(self, extension: str) -> None:
         selected_range = request_export_range(self)

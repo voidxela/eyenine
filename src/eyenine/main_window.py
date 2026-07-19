@@ -293,12 +293,13 @@ class MainWindow(QMainWindow):
 
     def _run_scheduled_cleanup(self) -> None:
         cleanup = self.database.get_setting("cleanup", {"enabled": True, "days": 90})
-        if not cleanup.get("enabled", True):
+        days = cleanup.get("days", 90)
+        if not cleanup.get("enabled", True) or not days:
             return
         last = self.database.get_setting("last_cleanup", "")
         today = datetime.now(UTC).date().isoformat()
         if last != today:
-            self.database.cleanup_history(int(cleanup.get("days", 90)))
+            self.database.cleanup_history(int(days))
             self.database.set_setting("last_cleanup", today)
 
     def open_window(self) -> None:
