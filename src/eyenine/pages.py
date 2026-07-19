@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
-from PySide6.QtCore import QDateTime, Qt, Signal
+from PySide6.QtCore import QDateTime, QStandardPaths, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -104,19 +106,28 @@ class ExportRangeDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.preset.currentIndexChanged.connect(self._sync_range)
+        self.start.dateTimeChanged.connect(self._range_edited)
+        self.end.dateTimeChanged.connect(self._range_edited)
+        self._updating_range = False
         self.preset.setCurrentIndex(self.preset.findData("30d"))
         self._sync_range()
 
     def _sync_range(self) -> None:
         selection = self.preset.currentData()
-        custom = selection == "custom"
-        self.start.setEnabled(custom)
-        self.end.setEnabled(custom)
         if selection not in ("all", "custom"):
             days = int(str(selection).removesuffix("d"))
             now = QDateTime.currentDateTime()
-            self.end.setDateTime(now)
-            self.start.setDateTime(now.addDays(-days))
+            self._updating_range = True
+            try:
+                self.end.setDateTime(now)
+                self.start.setDateTime(now.addDays(-days))
+            finally:
+                self._updating_range = False
+
+    def _range_edited(self) -> None:
+        if self._updating_range or self.preset.currentData() == "custom":
+            return
+        self.preset.setCurrentIndex(self.preset.findData("custom"))
 
     def accept(self) -> None:
         if self.preset.currentData() != "all" and self.start.dateTime() > self.end.dateTime():
@@ -137,6 +148,21 @@ def request_export_range(parent: QWidget) -> tuple[str | None, str | None] | Non
     if dialog.exec() != QDialog.Accepted:
         return None
     return dialog.selected_range()
+
+
+def export_default_path(
+    subject: str, extension: str, since: str | None, until: str | None
+) -> str:
+    documents = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+    directory = Path(documents) if documents else Path.home() / "Documents"
+    slug = re.sub(r"[^a-z0-9]+", "-", subject.casefold()).strip("-") or "endpoint"
+    if since is None and until is None:
+        date_range = "all-history"
+    else:
+        start = datetime.fromisoformat(since).date().isoformat() if since else "beginning"
+        end = datetime.fromisoformat(until).date().isoformat() if until else "present"
+        date_range = f"{start}-to-{end}"
+    return str(directory / f"eyenine-{slug}-{date_range}.{extension}")
 
 
 class DashboardPage(QWidget):
@@ -474,7 +500,9 @@ class EndpointDetailPage(QWidget):
         if selected_range is None:
             return
         filename, _ = QFileDialog.getSaveFileName(
-            self, "Export endpoint history", f"{endpoint.name.lower().replace(' ', '-')}-history.{extension}",
+            self,
+            "Export endpoint history",
+            export_default_path(endpoint.name, extension, *selected_range),
             "CSV files (*.csv)" if extension == "csv" else "JSON files (*.json)",
         )
         if filename:
@@ -647,7 +675,9 @@ class SettingsPage(QWidget):
         if selected_range is None:
             return
         filename, _ = QFileDialog.getSaveFileName(
-            self, "Export all history", f"eyenine-history.{extension}",
+            self,
+            "Export all history",
+            export_default_path("all", extension, *selected_range),
             "CSV files (*.csv)" if extension == "csv" else "JSON files (*.json)",
         )
         if filename:

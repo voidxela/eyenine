@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QStandardPaths, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -35,7 +35,7 @@ from eyenine.brand import load_brand_fonts
 from eyenine.database import Database
 from eyenine.main_window import MainWindow
 from eyenine.models import CheckResult, Endpoint, EndpointType, Status, StrategyConfig, StrategyKind
-from eyenine.pages import ExportRangeDialog
+from eyenine.pages import ExportRangeDialog, export_default_path
 from eyenine.styles import _cosmic_system_dark, apply_theme, capture_system_theme
 from eyenine.widgets import ElidedLabel
 from eyenine.wizard import EndpointWizard
@@ -226,7 +226,6 @@ def main() -> int:
         if not QSystemTrayIcon.isSystemTrayAvailable() and window.tray.isVisible():
             raise AssertionError("EyeNine must not register a tray icon without a tray host")
 
-
         window.show_dashboard()
         all_issues.extend(capture(app, window, "dashboard-light", (980, 700)))
         all_issues.extend(capture(app, window, "dashboard-light", (1180, 820)))
@@ -280,9 +279,21 @@ def main() -> int:
         all_issues.extend(capture(app, window, "settings-light-bottom", (980, 700)))
 
         export_range = ExportRangeDialog(window)
+        if not export_range.start.isEnabled() or not export_range.end.isEnabled():
+            raise AssertionError("Export date fields must remain editable for preset ranges")
+        export_range.start.setDateTime(export_range.start.dateTime().addDays(1))
+        if export_range.preset.currentData() != "custom":
+            raise AssertionError("Editing a preset date must switch the range to Custom")
+        documents = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+        default_export = Path(export_default_path(
+            endpoints[0].name, "csv", *export_range.selected_range()
+        ))
+        if documents and default_export.parent != Path(documents):
+            raise AssertionError("Exports must default to the user's Documents folder")
+        if "production-customer-facing-api" not in default_export.name or "-to-" not in default_export.name:
+            raise AssertionError("Export filenames must include the endpoint and date range")
         all_issues.extend(capture(app, export_range, "export-range-light", (520, 300)))
         export_range.close()
-
 
         before_ids = {item.id for item in database.list_endpoints()}
 
@@ -311,6 +322,7 @@ def main() -> int:
         if email_wizard.alerts.email.text() != "Send email":
             raise AssertionError("The wizard email option must use the concise label")
         email_wizard.close()
+
         window.show_dashboard()
         cards_before = {
             window.dashboard.cards_layout.itemAt(index).widget().property("endpointId"):
