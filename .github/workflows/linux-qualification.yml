@@ -3,6 +3,14 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
@@ -13,9 +21,25 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.13'
+      - name: Verify source and version
+        env:
+          EXPECTED_REF: ${{ inputs.ref }}
+          RELEASE_TAG: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          git rev-parse HEAD | tee diagnostics/source-commit.txt
+          if [[ -n "$EXPECTED_REF" ]]; then
+            [[ $(git rev-parse HEAD) == "$EXPECTED_REF" ]]
+            version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+            [[ $RELEASE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
+            [[ ${RELEASE_TAG#v} == "$version"-alpha.* ]]
+            if git ls-files | grep -E '^eyenine-.*\.(json|csv)$'; then exit 1; fi
+          fi
       - name: Install Linux test dependencies
         run: |
           set -euo pipefail
@@ -53,7 +77,10 @@ jobs:
           mkdir -p staging
           cp LICENSE README.md dist/EyeNine/
           cp -r packaging/linux dist/EyeNine/linux-desktop-integration
-          name=EyeNine-0.2.1-linux-x86_64-alpha.tar.gz
+          git rev-parse HEAD > dist/EyeNine/SOURCE-COMMIT
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          name="EyeNine-${version}-linux-x86_64-alpha.tar.gz"
           tar -C dist -czf "staging/$name" EyeNine
           (cd staging && sha256sum "$name" > "$name.sha256" && sha256sum -c "$name.sha256")
           tar -tzf "staging/$name" > diagnostics/archive-list.txt
