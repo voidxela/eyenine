@@ -2,3 +2,7 @@
 **/__pycache__/
 build/
 dist/
+
+# Local monitoring exports (keep generated history out of source control)
+/eyenine-*.json
+/eyenine-*.csv
