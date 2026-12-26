@@ -127,7 +127,9 @@ def main():
         procs.append((proc, log))
 
         def ready():
-            assert proc.poll() is None, f"Package exited early ({proc.returncode})"
+            if proc.poll() is not None:
+                log.flush()
+                raise AssertionError(f"Package exited early ({proc.returncode}): {Path(log.name).read_text()}")
             return (data / "eyenine.sqlite3").exists() and (data / "eyenine.lock").exists()
 
         wait_for(ready, "profile initialized")
